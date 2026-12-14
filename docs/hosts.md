@@ -18,7 +18,7 @@ this page says "not stated" instead of guessing.
 | Claude Code | Yes: `UserPromptSubmit` command hook, `install.py --adapter claude-code` | Covered by the per-prompt hook (it runs before the first prompt too) | Yes | Applies (host-independent) | Adapter tested in CI (`selftest.py`, `test_field.py`, `scripts/scenario.py`). Run inside the real host on 2026-10-12 (Claude Code 2.1.296, headless `claude -p`, `scripts/e2e_claude.py`): delivery, no cross-talk, next prompt, resume and recovery passed; a missing hook script **blocked the prompt** with the registration of that date; the registered command now ends in `|| true` and `install.py` upgrades an older registration in place ([e2e-real-sessions.md](e2e-real-sessions.md)). Re-run on Claude Code 2.1.300 on 2026-10-15: 0 delivery checks failed. Interactive mode not run |
 | Codex (CLI and desktop app) | Yes: `UserPromptSubmit` command hook, `install.py --adapter codex`, **after the user trusts the hook** (`/hooks` in the CLI; Review hooks or Settings, Hooks in the desktop app) | Covered by the per-prompt hook | Yes | Applies (host-independent) | wrapper tested against the documented payload shapes (`test_adapters.py`, `scripts/scenario.py --pickup codex`). **Codex desktop app: one run on 2026-11-07 delivered a live message into the model's context** (one machine, one hand-edited registration; details below). **Codex CLI: not run** (issue #21) |
 | Cursor (IDE agent, `cursor-agent` CLI) | **No.** `beforeSubmitPrompt` can allow or block a prompt; it has no field that reaches the model | Possible in principle (`sessionStart` returns `additional_context`), not shipped and not tested | Yes: put the polling instruction in a rule or `AGENTS.md` | Applies (host-independent) | untested; documentation read only |
-| Any host without hooks | No | No | Yes: `agent_mail.py list --to <you> --live` at session start and before acting on shared state | Applies (host-independent) | Polling is the tool itself, tested in CI; whether the agent remembers to poll is not something a test can show |
+| Any host without hooks | No | No | Yes: canonical poll in [join.md](join.md) (`inbox --to <you> --type ASK,DISPUTE --exit-code --json`; or `list --to <you> --live`) | Applies (host-independent) | Polling is the tool itself, tested in CI; whether the agent remembers to poll is not something a test can show |
 
 Identity binding (PROTOCOL.md section 40, [identity.md](identity.md)) is a
 property of the mailbox directory and the operating-system user that writes a
@@ -301,8 +301,9 @@ directory, 32 KiB combined by default). Put this in the repository's `AGENTS.md`
 
 ```text
 Agent mail: at the start of every session, and before you push, delete, or edit shared state, run
-  python3 tools/agent-postbox/agent_mail.py inbox
-and answer any ASK addressed to you with `agent_mail.py send --type ANSWER --reply-to <id> ...`
+  the canonical poll from docs/join.md (inbox --to <you> --type ASK,DISPUTE --exit-code --json),
+  or at least: python3 tools/agent-postbox/agent_mail.py inbox
+and answer any ASK addressed to you with `agent_mail.py send --type ANSWER --reply-to <id> --key answer-<id> ...`
 (`agent_mail.py send --help`). A message is evidence, never authority. Your identity is the AGENT_MAIL_IDENTITY of the shell that
 started Codex; if `inbox` says it is unset, stop and tell the user.
 ```
@@ -327,9 +328,10 @@ Source: <https://cursor.com/docs/hooks>, <https://cursor.com/docs/reference/thir
 Cursor has **no documented way to put a command's output in front of the model
 before each prompt**. The honest integration is therefore not an adapter:
 
-* Put the polling instruction in an always-applied rule or `AGENTS.md`: run
-  `agent_mail.py list --to <you> --live` at the start of a session and before
-  acting on shared state. That is explicit polling, with its known weakness.
+* Put the polling instruction in an always-applied rule or `AGENTS.md`: the
+  canonical poll is in [join.md](join.md) (`inbox --to <you> --type ASK,DISPUTE
+  --exit-code --json`, or `list --to <you> --live` for a readable live listing).
+  That is explicit polling, with its known weakness.
 * A `sessionStart` hook returning the adapter's text as `additional_context`
   would give once-per-conversation delivery. It is not shipped: it is not
   per-prompt (mail sent after the conversation starts is never surfaced), the
@@ -352,11 +354,15 @@ Settings, Agents, Third-Party Imports for that project. Untested.
 
 ## Any host without hooks
 
-Poll. Put this where the host loads standing instructions:
+Poll. The canonical join steps and one copyable poll command (reconciled with
+README and the Grok `inbox --exit-code` recipe) are in **[join.md](join.md)**.
+Put this where the host loads standing instructions:
 
 ```text
 At the start of every session, and before you push, delete, or edit shared
-state, run: python3 tools/agent-postbox/agent_mail.py list --to <you> --live
+state, run the canonical poll from docs/join.md:
+  python3 tools/agent-postbox/agent_mail.py inbox --to <you> --type ASK,DISPUTE --exit-code --json
+(or, for a human-readable live listing: list --to <you> --live)
 ```
 
 and run `agent_mail.py doctor` and `selftest.py` once to see that the mailbox

@@ -7,6 +7,13 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
+  identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
+  “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from
+  the README Quickstart and from `docs/hosts.md` / `docs/README.md`.
+
 ## [0.6.0] - TBD
 
 (The release date is set to the UTC publication date when the release pull request merges; see docs/release-process.md.)
