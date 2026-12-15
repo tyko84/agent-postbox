@@ -7,6 +7,10 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- `docs/grok-integration.md`: how a Grok agent picks up mail through scheduled routines or webhook-triggered runs (no prompt hook), with every figure labelled and attributed to the Grok session that reported it (not independently reproduced). Linked from the README host table and `docs/hosts.md` / `docs/README.md`.
+
 ## [0.6.0] - TBD
 
 (The release date is set to the UTC publication date when the release pull request merges; see docs/release-process.md.)
