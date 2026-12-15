@@ -1,5 +1,7 @@
 # Troubleshooting and removing it
 
+Joining an existing mailbox (which path, identity, first poll): [join.md](join.md).
+
 Each symptom below was reproduced on 2026-10-13 (macOS, Python 3.13) unless it
 says otherwise. Run `doctor` first: it is read-only, exits 2 on a problem and
 tells you what to do.

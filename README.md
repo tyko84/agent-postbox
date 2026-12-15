@@ -71,6 +71,10 @@ under a restrictive permission mode), and a third stopped at its ceiling and was
 
 ## Quickstart
 
+**Joining an existing mailbox** (new session, worktree, poll-only host, or no
+checkout): [docs/join.md](docs/join.md) — which path to use, identity,
+`inbox --exit-code`, the canonical poll command, and “hook says nothing”.
+
 Nothing here needs a model, an account or a network connection after the
 clone. Linux and macOS (POSIX) are the supported platforms: Python 3.10-3.14, git. Windows is
 **Experimental**, see [Windows](#windows); WSL has not been tried. The examples below are POSIX
@@ -144,7 +148,8 @@ For real use, then:
 4. `selftest.py` takes about 20 seconds.
 
 The whole path with output and timings:
-[docs/onboarding-first-exchange.md](docs/onboarding-first-exchange.md); when it does not
+[docs/onboarding-first-exchange.md](docs/onboarding-first-exchange.md); joining a mailbox
+that already exists: [docs/join.md](docs/join.md); when it does not
 work: [docs/troubleshooting.md](docs/troubleshooting.md); to remove it again:
 [docs/troubleshooting.md#removing-it](docs/troubleshooting.md#removing-it) (there is no
 uninstall command).
