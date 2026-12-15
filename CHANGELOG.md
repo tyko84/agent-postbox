@@ -9,6 +9,10 @@ behaviour).
 
 ### Added
 
+- `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
+  identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
+  “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from
+  the README Quickstart and from `docs/hosts.md` / `docs/README.md`.
 - `docs/grok-integration.md`: how a Grok agent picks up mail through scheduled routines or webhook-triggered runs (no prompt hook), with every figure labelled and attributed to the Grok session that reported it (not independently reproduced). Linked from the README host table and `docs/hosts.md` / `docs/README.md`.
 
 ## [0.6.0] - TBD

@@ -1,11 +1,13 @@
 # Documentation
 
 Start with [../README.md](../README.md) (what this is, quickstart, CLI usage), then
-[onboarding-first-exchange.md](onboarding-first-exchange.md). Nothing here claims a measured
+[join.md](join.md) if a mailbox already exists, or
+[onboarding-first-exchange.md](onboarding-first-exchange.md) for a first install. Nothing here claims a measured
 benefit: see [Evidence](#evidence) for what was and was not shown.
 
 ## Using it
 
+* [join.md](join.md): **canonical “Join a mailbox”** for a new session — which `AGENT_MAIL_DIR`, identity, `inbox --exit-code`, poll vs hook, standalone copy, and “hook says nothing”.
 * [onboarding-first-exchange.md](onboarding-first-exchange.md): the tested path from a clone to a first exchange, with timings.
 * [troubleshooting.md](troubleshooting.md): symptoms and fixes (including a denied `send`), and removing the install.
 * [hosts.md](hosts.md): which hosts can run the pickup adapter (Claude Code; Codex, never run in the real host; Grok, polling through scheduled routines; Cursor, polling only), what each mechanism guarantees, and exactly what was verified.
