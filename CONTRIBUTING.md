@@ -55,14 +55,14 @@ Code changes:
 * `python selftest.py`, `python stress_test.py`, `python test_hardening.py`,
   `python test_adversarial.py`, `python test_field.py`, `python test_handoff.py`,
   `python test_readme_examples.py`, `python test_publication.py`,
-  `python test_packaging.py`, `python test_cli.py`, `python test_scenario.py`,
+  `python test_packaging.py`, `python test_cli.py`, `python test_install_interrupt.py` (POSIX only, about 16 s; SIGKILLs `install.py` mid-write and checks a re-run recovers), `python test_scenario.py`,
   `python test_team_sim.py`, `python test_adapters.py`, `python test_conformance.py`, `python test_examples.py`, `python test_e2e_script.py`, `python test_fake_claude.py`, `python test_live_demo.py`,
-  `python test_micro_experiment.py`, `python test_experiment_v2.py`, `python test_experiment_v3.py`
+  `python test_micro_experiment.py`, `python test_hook_probe.py`, `python test_experiment_v2.py`, `python test_experiment_v3.py`
   and `python test_experiment_v4.py`
   must pass
   (`test_packaging.py` skips, loudly, if the `build` package is unavailable), and so must
   `ruff check .` and
-  `mypy agent_mail.py install.py hooks/agent_mail_check.py check_handoff.py check_publication.py test_publication.py scripts/repro_build.py scripts/verify_release.py scripts/scenario.py scripts/team_sim.py scripts/ci_run.py stress_test.py test_field.py test_handoff.py test_packaging.py test_readme_examples.py selftest.py test_cli.py test_hardening.py test_adversarial.py test_scenario.py test_team_sim.py test_examples.py examples/two-agents/run.py test_adapters.py scripts/e2e_claude.py test_e2e_script.py scripts/experiment_micro.py examples/two-agents/live_demo.py test_live_demo.py test_micro_experiment.py scripts/experiment_v2.py scripts/analyze_v2.py test_experiment_v2.py scripts/experiment_v3.py scripts/analyze_v3.py test_experiment_v3.py scripts/experiment_v4.py scripts/analyze_v4.py test_experiment_v4.py scripts/perf_audit.py scripts/context_bench.py conformance/run_conformance.py test_conformance.py test_fake_claude.py`
+  `mypy agent_mail.py install.py hooks/agent_mail_check.py check_handoff.py check_publication.py test_publication.py scripts/repro_build.py scripts/verify_release.py scripts/scenario.py scripts/team_sim.py scripts/ci_run.py stress_test.py test_field.py test_handoff.py test_packaging.py test_readme_examples.py selftest.py test_cli.py test_hardening.py test_adversarial.py test_install_interrupt.py test_scenario.py test_team_sim.py test_examples.py examples/two-agents/run.py test_adapters.py scripts/e2e_claude.py test_e2e_script.py scripts/experiment_micro.py examples/two-agents/live_demo.py test_live_demo.py test_micro_experiment.py scripts/experiment_v2.py scripts/analyze_v2.py test_experiment_v2.py scripts/experiment_v3.py scripts/analyze_v3.py test_experiment_v3.py scripts/experiment_v4.py scripts/analyze_v4.py test_experiment_v4.py scripts/perf_audit.py scripts/context_bench.py conformance/run_conformance.py test_conformance.py test_fake_claude.py test_hook_probe.py`
   (`ci.yml` is the source of truth for what CI runs). The test scripts ignore inherited
   `GIT_DIR`, `GIT_WORK_TREE` and the other `GIT_*` repository variables, so they are safe
   under `git rebase --exec` and in hooks. The pinned tool versions
@@ -78,8 +78,10 @@ Code changes:
   and a selftest that pins it. Do not edit old sections' meaning silently.
 * Never file mail into this checkout. It is the spec, not a mailbox
   (see `SECURITY.md`).
-* POSIX only. Do not add Windows claims or code paths without a CI job that
-  proves them.
+* Linux and macOS are the supported platforms. Windows is Experimental, and its claims are limited to
+  what [docs/windows.md](docs/windows.md) records and the required `selftest-windows` job runs (Python 3.12).
+  Do not widen them (another Windows Python, a shell, a host adapter, WSL) without a CI job or a recorded
+  run that proves it, and keep a POSIX-only limitation where it still applies.
 * Docs are tested: every `bash runnable` block in `README.md` is executed by
   `test_readme_examples.py`, and every "section N" / section-sign reference
   must resolve to a real `PROTOCOL.md` heading. Change an example or renumber a
@@ -99,10 +101,12 @@ Code changes:
 
 ## Reviews, labels and good first issues
 
-* **Windows.** The tests need a POSIX system (`test_publication.py` imports `grp`, the
-  README examples need `bash`). Contributors on Windows can still send documentation fixes:
-  say in the pull request which checks you could not run and CI will run them (a first
-  contribution needs a maintainer to approve the CI run).
+* **Windows.** CI runs the test scripts on `windows-latest` (Python 3.12). A check that cannot
+  run on Windows skips itself with a `SKIP` line. The Windows job does not run `test_publication.py` (it runs once per push
+  in the Linux and macOS cells and imports `grp`), the README examples need `bash` (Git Bash), and some tests plant
+  symlinks, which needs the symlink privilege.
+  Contributors on Windows can still send documentation fixes: say in the pull request which checks you
+  could not run and CI will run them (a first contribution needs a maintainer to approve the CI run).
 * **What to expect.** This is a one-maintainer project with no response-time promise. Small,
   single-purpose pull requests are reviewed fastest. The review
   checks the list above, that a behaviour change is a numbered `PROTOCOL.md` section with a
@@ -134,8 +138,8 @@ automatic closing of pull requests; branch protection is what
 * **Integration owner.** One session coordinates acceptance: it keeps the queue and the merge
   order, and merges only after explicit owner approval.
 * **Platform owners.** Linux/Ubuntu: reliability and recovery. Windows: Windows
-  compatibility and the installer (Windows stays untested and unclaimed until a CI job proves
-  it, see above). macOS: integration. Independent reviewers (for example Codex and Grok)
+  compatibility and the installer (Windows is Experimental and claims stay within what CI and
+  docs/windows.md record, see above). macOS: integration. Independent reviewers (for example Codex and Grok)
   provide review and verification evidence.
 * **Owner.** Approves the items in the principle above. `.github/CODEOWNERS` names the owner
   for review routing. That review is advisory: branch protection does not require code-owner
