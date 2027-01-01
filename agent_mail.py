@@ -5438,7 +5438,7 @@ environment:
   AGENT_MAIL_IDENTITY   who you are. Used by `inbox` when --to is omitted, and
                         by the pickup adapter. There is no default
   AGENT_MAIL_IDEM_WAIT  default for `send --key-wait`, in seconds (0 to 60)
-  AGENT_MAIL_STATE_DIR  optional local state root for watch, --new and digest --ack
+  AGENT_MAIL_STATE_DIR  local state root for watch and acknowledgments
   AGENT_MAIL_PROJECT    where the search for docs/agent-mail starts, instead
                         of the working directory
 
@@ -5449,6 +5449,7 @@ exit status:
   2         refused or unhealthy: bad arguments or input, no mailbox,
             quarantined files present (list, inbox, latency), doctor FAIL
   3         contended, nothing written, safe to retry (send --scope, --key)
+  10        incoming mail (watch), or an owed reply (inbox --exit-code)
   130, 143  interrupted by SIGINT, SIGTERM (send, ask, canary)
   141       the reader of stdout went away (the read-only commands)
 
@@ -5653,6 +5654,8 @@ def _run(argv: list[str] | None) -> int:
     ib.set_defaults(func=cmd_inbox)
 
     watch = sub.add_parser("watch", help="wait for live unacknowledged mail from another sender",
+                           description="Check the backlog first, then poll until new live mail "
+                                       "arrives or the timeout expires.",
                            epilog="Exit 10 for mail, 0 on timeout, 2 on a fault. Quarantine warns and continues.")
     watch.add_argument("--to", default="", metavar="IDENTITY", help="default: $AGENT_MAIL_IDENTITY")
     watch.add_argument("--type", metavar="TYPE[,TYPE]", help="only these message types")
@@ -5660,7 +5663,9 @@ def _run(argv: list[str] | None) -> int:
                        help="wait from 0 to 3600 seconds (default 30; 0 checks once)")
     watch.set_defaults(func=cmd_watch)
 
-    digest = sub.add_parser("digest", help="show compact live mail or acknowledge specific IDs")
+    digest = sub.add_parser("digest", help="show compact live mail or acknowledge specific IDs",
+                            description="Print live mail metadata without bodies, or explicitly "
+                                        "acknowledge IDs in the reader's local state.")
     digest.add_argument("--to", default="", metavar="IDENTITY", help="default: $AGENT_MAIL_IDENTITY")
     digest.add_argument("--type", metavar="TYPE[,TYPE]", help="only these message types")
     digest.add_argument("--limit", metavar="N", help="maximum rows (default 20)")

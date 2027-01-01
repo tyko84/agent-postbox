@@ -268,8 +268,8 @@ agent-postbox doctor
 
 Command summary: `send`, `list` (forensic chronology), `inbox` (actionable
 view), `show`, `verify`, `doctor`, `status`, `canary`, `latency`, `capability`,
-`init`, `invite`,
-`ask`. `agent-postbox --help` lists them with the environment variables and
+`init`, `invite`, `ask`, `watch`, `digest`.
+`agent-postbox --help` lists the commands with their environment variables and
 exit statuses; `agent-postbox <command> --help` has the flags and examples.
 The five message types are a closed set: `ASK`, `ANSWER`, `NOTICE`, `CLAIM`,
 `DISPUTE`. Each message has an immutable ULID `id` (the filename is

@@ -1457,6 +1457,8 @@ def test_fuzz(root: Path) -> None:
                                              "--since", "--limit", "--now"], 0),
         "inbox": (["inbox", "--to", "bob"], ["--to", "--type", "--since", "--limit", "--now"], 0),
         "inbox --json": (["inbox", "--to", "bob", "--json"], ["--to", "--limit", "--now"], 0),
+        "watch": (["watch", "--to", "bob", "--type", "NOTICE", "--timeout", "0"], ["--to", "--type"], 0),
+        "digest": (["digest", "--to", "bob"], ["--to", "--type", "--limit", "--ack"], 0),
         "show": (["show", seed_id], ["--now"], 1),
         "show --json": (["show", seed_id, "--json"], ["--now"], 1),
         "verify": (["verify", seed_id], ["--repo"], 1),
@@ -1503,7 +1505,8 @@ def test_fuzz(root: Path) -> None:
             sys.stdin = saved_in
         runs += 1
         code = 0 if rc is None else rc
-        if not isinstance(code, int) or code not in (0, 1, 2, 3):
+        accepted = (0, 1, 2, 3, 10) if argv and argv[0] == "watch" else (0, 1, 2, 3)
+        if not isinstance(code, int) or code not in accepted:
             bad.append(f"{label}: exit status {rc!r}")
             return -1, out.getvalue(), err.getvalue()
         statuses[code] = statuses.get(code, 0) + 1
@@ -1520,6 +1523,7 @@ def test_fuzz(root: Path) -> None:
     try:
         for k in [k for k in os.environ if k.startswith("AGENT_MAIL")]:
             del os.environ[k]
+        os.environ["AGENT_MAIL_STATE_DIR"] = str(root / "fuzz-state")
         os.chdir(root)
         n = 0
         for name, (base, flags, positionals) in slots.items():
