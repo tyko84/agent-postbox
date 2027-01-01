@@ -2630,3 +2630,48 @@ refused; a new empty registry does not take aliases from an outer file; `invite`
 PowerShell always single-quotes `AGENT_MAIL_DIR` (including space-free paths) and prefixes `&`, and
 executing those lines files the canary into that mailbox without minting `docs/agent-mail` under
 cwd. `test_cli.py` pins it.
+
+## 52. Watch, digest, and reader-local acknowledgments
+
+`digest`, `watch` and `--new` select a reader with `--to`, or
+`AGENT_MAIL_IDENTITY` when omitted. Existing recipient/alias matching applies. Reader
+state is keyed by the canonical mailbox path and normalized selected reader
+name, so a view addressed to an alias has a state namespace of its own.
+
+**Read state.** `--new` on `list`, `inbox` or `digest` excludes acknowledged
+IDs before applying `--limit`. It does not acknowledge any row.
+An unset or absent state directory has no acknowledged mail. Ordinary views,
+the owed status of an ASK, and `inbox --exit-code` are independent of acknowledgment.
+An old or delayed message with an unacknowledged ID can still appear. There is
+no timestamp or high-water mark.
+
+**Explicit acknowledgment.** `digest --to <reader> --ack <id> [--ack <id> ...]` records a
+per-ID empty marker using exclusive creation. A batch validates all IDs
+against the selected reader and refuses a quarantined mailbox before writing.
+Repeated or concurrent acknowledgments are idempotent. If a batch stops after
+writing some markers, retry it. `--ack` cannot be combined with selection or
+output flags. State has no effect on the shared mailbox, replies or the wire
+format. `AGENT_MAIL_STATE_DIR` controls the state root. The defaults are
+`%LOCALAPPDATA%/agent-mail/state` on Windows (with a home AppData/Local fallback), and
+`$XDG_STATE_HOME/agent-mail` or `~/.local/state/agent-mail` on POSIX. The state root and
+its reader namespace must resolve outside the mailbox.
+
+**Watch.** `watch --to <reader> [--type ...] [--timeout SECONDS]` scans the
+backlog and checks for matching live, unacknowledged mail while waiting.
+It skips the reader's own messages. The default timeout is 30 seconds and the
+allowed whole-second range is 0 to 3600; zero checks once. It uses monotonic
+time and sleeps for at most one second or the remaining timeout. It exits 10
+when there is mail, 0 on timeout, and 2 on invalid input or if the mailbox or
+reader state cannot be inspected. A quarantined entry is omitted with one
+warning per invocation. Failure to list the mailbox is a fault. Watch is
+silent on stdout and does not write state.
+
+**Digest.** `digest --to <reader> [--type ...] [--limit N] [--new] [--json]` lists live
+mail, the newest 20 rows by default, in chronological display order. Text has
+one ASCII-safe metadata line per row. JSON is ASCII-safe with schema
+`agent-postbox-digest-v1` and integer counts `matched`, `returned`,
+`truncated`, `owed_truncated` and `quarantined`, plus a `messages`
+array. Every row contains `id`, `type`, `from`, `subject`,
+`reply_to` and `owes_reply`. Message bodies are omitted. Digest
+reports admitted mail with exit 2 if quarantined files are present. Plain
+`list` and `inbox` retain their existing output and schema.
