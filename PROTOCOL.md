@@ -571,8 +571,9 @@ Checks (minimum):
 
 **Pickup canary** — `agent_mail.py canary --from <id> --to <id> --hours N`
 files a NOTICE with subject `PICKUP-CANARY` and `expires` N hours ahead.
-Operators (or a schedule) renew it; `doctor` fails when it is absent or past
-expiry.
+Operators (or a schedule) renew it. With no canary ever filed, `doctor` reports
+`canary: UNVERIFIED` and still passes (exit 0). Only a filed canary that has
+lapsed fails (`canary: MISSING_OR_STALE`, exit 2).
 
 ### Attributable ops
 

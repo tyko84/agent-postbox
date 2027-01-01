@@ -3831,7 +3831,8 @@ def cmd_canary(args: argparse.Namespace) -> int:
     now = _now()
     expires = (now + dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = (
-        "Pickup canary — renew before expires; doctor fails if missing/stale. "
+        "Pickup canary — renew before expires; doctor fails only if a filed "
+        "canary has lapsed (never-filed is UNVERIFIED, exit 0). "
         "Not authority for any press or mutation."
     )
     # Reuse the send path with an argparse-shaped namespace.
@@ -5513,8 +5514,9 @@ def _run(argv: list[str] | None) -> int:
 
     d = sub.add_parser("doctor", help="read-only mailbox health; never mutates",
                        description="Check the mailbox and print PASS or FAIL. It fails on "
-                                   "a missing mailbox, on quarantined files, and when no "
-                                   "unexpired pickup canary exists (see `canary`).",
+                                   "a missing mailbox, on quarantined files, and when a "
+                                   "filed pickup canary has lapsed (never-filed is "
+                                   "UNVERIFIED and still PASS; see `canary`).",
                        epilog="exit status: 0 PASS, 2 FAIL.")
     d.add_argument("--probe-hook", action="store_true",
                    help="also run the registered pickup hook once against a synthetic mailbox "

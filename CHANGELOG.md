@@ -7,18 +7,6 @@ behaviour).
 
 ## [Unreleased]
 
-### Fixed
-
-- `scripts/ci_run.py` (CI only, no change to the tool): a hung test script is killed, together
-  with the processes it started, at 480 s, before the job limit, and the output it wrote so far
-  is printed. A `still running:` line names every script running past 60 s each minute, and a
-  cancelled run prints the last lines of each script still running. Before, the per-script
-  timeout equalled the 15-minute job limit, a grandchild holding the output pipe could block the
-  kill indefinitely, and a non-cp1252 character in a test's output killed the reporting thread on
-  Windows. `test_publication.py` keeps the timeout at least two minutes under every job limit.
-
-## [0.6.0] - 2027-01-01
-
 ### Added
 
 - `init [--dir PATH]` and `invite` (PROTOCOL.md section 51): create or adopt one
@@ -35,6 +23,21 @@ behaviour).
   **Compatibility:** a mailbox-local `PARTICIPANTS.md` that already had an empty
   `## Aliases` heading (no writer rows) now stops alias fall-through where
   `load_aliases` used to keep scanning outer files.
+
+### Fixed
+
+- `scripts/ci_run.py` (CI only, no change to the tool): a hung test script is killed, together
+  with the processes it started, at 480 s, before the job limit, and the output it wrote so far
+  is printed. A `still running:` line names every script running past 60 s each minute, and a
+  cancelled run prints the last lines of each script still running. Before, the per-script
+  timeout equalled the 15-minute job limit, a grandchild holding the output pipe could block the
+  kill indefinitely, and a non-cp1252 character in a test's output killed the reporting thread on
+  Windows. `test_publication.py` keeps the timeout at least two minutes under every job limit.
+
+## [0.6.0] - 2027-01-01
+
+### Added
+
 - `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
   identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
   “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from
