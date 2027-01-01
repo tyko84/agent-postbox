@@ -15,6 +15,13 @@ matrix and its place in branch protection; only the way it runs the list changed
 * Longest first, so the slowest script starts at once and the short ones fill the gaps.
 * Each script's output is held and printed as one `::group::` when it ends, so the log
   reads script by script; a failure prints the whole output under `::error::`.
+* A hang must still name its script. The per-script TIMEOUT stays well under the job's
+  timeout-minutes (test_publication.py checks), so ci_run kills a hung script, with its
+  child processes, before GitHub cancels the job, and prints what it had written so far.
+  Output goes to a file, not a pipe, so it survives the kill, and a grandchild that keeps
+  the file open cannot block the wait. Every HEARTBEAT seconds a line names each script
+  still running past HEARTBEAT, and a cancelled run (SIGINT/SIGTERM) prints the last lines
+  of each running script before it exits: either way the log says what was stuck.
 * Any failing, timed-out or unrunnable script fails the run, after all of them have run.
   `--jobs 1` is the old serial behaviour.
 * A script marked `once` is platform-independent and Python-version-independent and
@@ -25,8 +32,10 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Sequence
@@ -49,7 +58,13 @@ GIT_ISOLATED_CONFIG = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "
 # (GIT_CONFIG_COUNT/KEY_n/VALUE_n, GIT_CONFIG_PARAMETERS) and so is a template directory that
 # could copy hooks into every new repository.
 GIT_CONFIG_ENV = re.compile(r"^(GIT_CONFIG_(PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)|GIT_TEMPLATE_DIR)$")
-TIMEOUT = 900  # seconds, per script: a hang detector (the job limit is 15 minutes)
+# Seconds per script. Well under the selftest job limit (15 min), so a hung script is killed
+# and reported before GitHub cancels the job; test_publication.py checks the margin. The
+# slowest script takes about 100 s on a macOS runner.
+TIMEOUT = 480
+HEARTBEAT = 60    # seconds: how often to name the scripts that have run longer than this
+TAIL_LINES = 60   # lines of each running script's output printed when the run is cancelled
+KILL_WAIT = 30    # seconds to wait for a killed script to be reaped
 
 
 @dataclass(frozen=True)
@@ -97,32 +112,106 @@ TESTS: tuple[Test, ...] = (
 ELSEWHERE = {"test_packaging.py": "packaging"}
 
 
-def run_one(test: Test, python: str) -> tuple[Test, int, float, str]:
+# name -> (start, output file, process) for each script running now: read by the heartbeat
+# and by the cancel handler, written by the workers (single dict operations, under the GIL).
+Running = dict[str, tuple[float, str, "subprocess.Popen[bytes]"]]
+
+
+def kill_tree(proc: subprocess.Popen[bytes]) -> None:
+    """Kill `proc` and every process it started. On POSIX the script leads its own session,
+    so its process group holds its descendants; on Windows, taskkill /T walks the tree."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=KILL_WAIT)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+    try:
+        proc.kill()
+    except OSError:
+        pass
+
+
+def tail(path: str, lines: int = TAIL_LINES) -> str:
+    try:
+        data = Path(path).read_bytes()
+    except OSError as e:
+        return f"[ci_run: cannot read the output: {e}]\n"
+    kept = data.decode("utf-8", "replace").splitlines()[-lines:]
+    return "".join(ln + "\n" for ln in kept)
+
+
+def run_one(test: Test, python: str, running: Running | None = None,
+            timeout: float = TIMEOUT) -> tuple[Test, int, float, str]:
     start = time.monotonic()
     env = {k: v for k, v in os.environ.items()
            if k not in GIT_REPO_VARS and not GIT_CONFIG_ENV.match(k)}
     env.update(GIT_ISOLATED_CONFIG)
+    fd, log = tempfile.mkstemp(prefix="ci_run-", suffix=".log")
+    note = ""
     try:
-        cp = subprocess.run([python, *test.argv], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
-        rc, out = cp.returncode, cp.stdout.decode("utf-8", "replace")
-    except subprocess.TimeoutExpired as e:
-        rc = 124
-        out = (e.stdout or b"").decode("utf-8", "replace") + f"\n[ci_run: timed out after {TIMEOUT} s]\n"
-    except OSError as e:
-        rc, out = 127, f"[ci_run: cannot run {test.name}: {e}]\n"
+        with os.fdopen(fd, "w+b") as fh:
+            try:
+                # -u: the script's own output reaches the file as it is written, so a kill
+                # loses none of it (the flag, unlike PYTHONUNBUFFERED, is not inherited by
+                # the processes the script starts)
+                proc = subprocess.Popen([python, "-u", *test.argv], cwd=ROOT, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
+                                        start_new_session=sys.platform != "win32")
+            except OSError as e:
+                return test, 127, time.monotonic() - start, f"[ci_run: cannot run {test.name}: {e}]\n"
+            if running is not None:
+                running[test.name] = (start, log, proc)
+            try:
+                rc = proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_tree(proc)
+                try:
+                    proc.wait(timeout=KILL_WAIT)
+                except subprocess.TimeoutExpired:
+                    note = f"[ci_run: {test.name} did not exit within {KILL_WAIT} s of the kill]\n"
+                rc = 124
+                note = (f"\n[ci_run: timed out after {timeout:.0f} s; killed it and the processes "
+                        f"it started; the output above is what it wrote until then]\n") + note
+            finally:
+                if running is not None:
+                    running.pop(test.name, None)
+            fh.seek(0)
+            out = fh.read().decode("utf-8", "replace") + note
+    finally:
+        try:
+            os.unlink(log)
+        except OSError:
+            pass   # Windows: a killed child may still hold it; the temp directory is the runner's
     return test, rc, time.monotonic() - start, out
 
 
 def run(tests: Sequence[Test], jobs: int, python: str = sys.executable,
-        out: TextIO | None = None) -> int:
+        out: TextIO | None = None, heartbeat: float = HEARTBEAT, timeout: float = TIMEOUT,
+        running: Running | None = None) -> int:
     """Run `tests` with `jobs` at a time; the number of failures (0 = all passed)."""
     stream = out or sys.stdout
-    write = stream.write
-    queue = sorted(tests, key=lambda t: -t.weight)
     lock = threading.Lock()
+
+    def write(text: str) -> None:
+        # test output is arbitrary text; a console or file in a legacy code page (Windows)
+        # must not kill the worker that reports it
+        try:
+            stream.write(text)
+        except UnicodeEncodeError:
+            enc = getattr(stream, "encoding", None) or "ascii"
+            stream.write(text.encode(enc, "replace").decode(enc, "replace"))
+
+    queue = sorted(tests, key=lambda t: -t.weight)
     results: list[tuple[Test, int, float]] = []
+    now_running: Running = {} if running is None else running
     begin = time.monotonic()
+    done = threading.Event()
 
     def worker() -> None:
         while True:
@@ -130,7 +219,7 @@ def run(tests: Sequence[Test], jobs: int, python: str = sys.executable,
                 if not queue:
                     return
                 test = queue.pop(0)
-            t, rc, secs, text = run_one(test, python)
+            t, rc, secs, text = run_one(test, python, now_running, timeout)
             with lock:
                 results.append((t, rc, secs))
                 write(f"::group::{'ok' if rc == 0 else 'FAILED'} {t.name} ({secs:.0f} s)\n{text}")
@@ -141,11 +230,27 @@ def run(tests: Sequence[Test], jobs: int, python: str = sys.executable,
                     write(f"::error::{t.name} exited {rc}\n")
                 stream.flush()
 
-    threads = [threading.Thread(target=worker) for _ in range(max(1, min(jobs, len(tests) or 1)))]
+    def beat() -> None:
+        while not done.wait(heartbeat):
+            now = time.monotonic()
+            slow = sorted((now - s, name) for name, (s, _, _) in list(now_running.items())
+                          if now - s >= heartbeat)
+            if slow:
+                with lock:
+                    write("ci_run: still running: "
+                          + ", ".join(f"{name} ({secs:.0f} s)" for secs, name in reversed(slow)) + "\n")
+                    stream.flush()
+
+    threads = [threading.Thread(target=worker, daemon=True)
+               for _ in range(max(1, min(jobs, len(tests) or 1)))]
+    pulse = threading.Thread(target=beat, daemon=True)
+    pulse.start()
     for th in threads:
         th.start()
     for th in threads:
-        th.join()
+        while th.is_alive():   # a timed join keeps the main thread able to take a signal
+            th.join(0.5)
+    done.set()
     failed = [t.name for t, rc, _ in results if rc]
     spent = sum(s for _, _, s in results)
     write(f"ci_run: {len(results)} script(s), {len(failed)} failed, {time.monotonic() - begin:.0f} s "
@@ -153,6 +258,22 @@ def run(tests: Sequence[Test], jobs: int, python: str = sys.executable,
     for t, rc, secs in sorted(results, key=lambda r: -r[2]):
         write(f"  {'ok  ' if rc == 0 else 'FAIL'} {secs:6.1f} s  {t.name}\n")
     return len(failed) + (len(tests) - len(results))
+
+
+def report_cancel(running: Running, signum: int, stream: TextIO) -> None:
+    """What a cancelled run prints: each running script, how long it ran, its last lines."""
+    now = time.monotonic()
+    snapshot = sorted(list(running.items()))   # the workers keep changing `running`
+    names = [name for name, _ in snapshot]
+    stream.write(f"::group::ci_run: cancelled (signal {signum}) with {len(names)} script(s) running\n")
+    for name, (start, log, proc) in snapshot:
+        stream.write(f"--- {name}: running for {now - start:.0f} s; its last {TAIL_LINES} lines:\n")
+        stream.write(tail(log))
+        kill_tree(proc)
+    stream.write("::endgroup::\n")
+    if names:
+        stream.write(f"::error::cancelled while running: {', '.join(names)}\n")
+    stream.flush()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -169,7 +290,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         for t in tests:
             print(t.name)
         return 0
-    return 1 if run(tests, args.jobs) else 0
+    running: Running = {}
+
+    def on_cancel(signum: int, _frame: object) -> None:
+        try:
+            report_cancel(running, signum, sys.stdout)
+        finally:
+            os._exit(128 + signum)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, on_cancel)
+    return 1 if run(tests, args.jobs, running=running) else 0
 
 
 if __name__ == "__main__":
