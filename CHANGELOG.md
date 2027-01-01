@@ -7,20 +7,16 @@ behaviour).
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Added
 
 - `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
   identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
   “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from
-  the README Quickstart and from `docs/hosts.md` / `docs/README.md`.
-- `docs/grok-integration.md`: how a Grok agent picks up mail through scheduled routines or webhook-triggered runs (no prompt hook), with every figure labelled and attributed to the Grok session that reported it (not independently reproduced). Linked from the README host table and `docs/hosts.md` / `docs/README.md`.
-
-## [0.6.0] - TBD
-
-(The release date is set to the UTC publication date when the release pull request merges; see docs/release-process.md.)
-
-### Added
-
+  the README Quickstart and from `docs/hosts.md` / `docs/README.md` (#170).
+- `docs/grok-integration.md`: how a Grok agent picks up mail through scheduled routines or webhook-triggered runs (no prompt hook), with every figure labelled and attributed to the Grok session that reported it (not independently reproduced). Linked from the README host table and `docs/hosts.md` / `docs/README.md` (#151).
+- `docs/threat-model.md`: assets, trust boundaries, attacker capabilities and non-goals for the file mailbox (security review, #42).
 - `doctor --probe-hook` (opt-in): runs the registered pickup hook once against a synthetic mailbox in a temporary directory (the real mailbox is not touched, 10-second limit, nothing kept, `hooks/agent_mail_check.py` unchanged) and exits 2 with a one-line reason when it prints nothing: `agent_mail.py` missing beside the hook, cut short (`SyntaxError`), lacking a name the hook uses (hook and CLI of different versions), or an error swallowed inside pickup. A pass is not proof of delivery in Claude Code or Codex, and the output says so. `test_hook_probe.py` holds the fault matrix (PROTOCOL.md section 50).
 - Windows: a scoped CLAIM whose lock file cannot be opened is no longer reported as `being claimed right now; retry` (exit 3) unless a claimant really holds it. A permanent denial (a write-denied or read-only lock file, a mailbox directory that refuses new files) is final at once and a holder with no sharing (Win32 32/33) or a pending delete is looked at the same bounded eight times; after that the failure is the one-line `cannot write to the mailbox ... (EACCES); nothing written` of PROTOCOL.md section 32, exit 1. Checks in selftest.py fail on the previous code.
 - `install.py` on Windows: when the interpreter's path holds a space the printed selftest command is now given once per shell, labelled (`PowerShell: & "<python>" tools/agent-postbox/selftest.py` and `cmd.exe: "<python>" tools/agent-postbox/selftest.py`), because a quoted executable path without the call operator `&` is not a command in PowerShell. `test_readme_examples.py` covers both shells and the unchanged POSIX line.
@@ -36,7 +32,8 @@ behaviour).
   held file can be renamed over or removed as on POSIX; a symlink or junction at a lock or marker name
   is refused with `ELOOP` (`FILE_FLAG_OPEN_REPARSE_POINT`), a directory with `EISDIR`; a closed stdout
   pipe is recognised as `EINVAL`/`EPIPE`. POSIX behaviour is unchanged. **Windows was still unsupported
-  in the README at that point** (revised by the Windows entry under Changed above): CI did not run there, identity binding (no uid), `doctor`'s writable probe on an
+  in the README at that point** (later classified Experimental; see the Windows entry under Changed
+  below): CI did not run there, identity binding (no uid), `doctor`'s writable probe on an
   ACL-denied mailbox, FIFOs and signal delivery do not exist or differ, and a real Claude Code hook has
   not been verified.
 - `doctor` prints `send_permission:` for projects with a `.claude/` directory (PROTOCOL.md
@@ -46,7 +43,8 @@ behaviour).
   Informational; never writes settings and never changes the exit status.
 - `docs/windows.md`: a Windows guide of observed behaviour only (native CLI, installer, Git Bash, PowerShell 5.1,
   cmd.exe, the hook command's POSIX syntax, UTF-16 `>` redirects and stdin encoding traps, what was never run in a real
-  Claude Code session). Windows stays unsupported. `install.py` prints PowerShell, cmd.exe and Git Bash identity advice,
+  Claude Code session). At the time this guide landed, Windows was still documented as unsupported
+  (later classified Experimental; see Changed). `install.py` prints PowerShell, cmd.exe and Git Bash identity advice,
   a quoted interpreter path and a selftest line without `&&` when run on Windows; POSIX output is unchanged.
 - `docs/data/permission-probe/`: the live probe and results behind that line (19 cases,
   Claude Code 2.1.300, `dontAsk`; the first run on 2.1.296 is kept beside it).
@@ -197,7 +195,8 @@ behaviour).
 - `install.py` prints numbered next steps: rename the example `PARTICIPANTS.md` rows, set an
   identity, file a canary, and why the first `doctor` fails until then. Output text only.
 - README: `python3` throughout (stock macOS has no `python`), the demo's `body.txt` is created,
-  Windows and WSL are stated as untested.
+  Windows and WSL were stated as untested (later classified Experimental; see the Windows entry
+  earlier in Changed).
 - `docs/pypi-publishing.md`: a dated re-check of the packaging dry run. Nothing is uploaded.
 - README Quickstart: a copy-pasteable first exchange (send an ASK, read it as the other agent,
   ANSWER, read it back) and a command that previews what the hook shows a session, both run
@@ -220,6 +219,17 @@ behaviour).
 
 ### Fixed
 
+- `install.py`: a reinstall with a different `--dest` no longer says only `already registered (no change)` while the hook command still points at the previous copy; the note now says the registered command does not point at the new destination (#41).
+- Security hardening from the threat-model review (#42): the pickup hook clips sender, subject, expires and dates to the limits `send` enforces; REJECT/doctor lines and PARTICIPANTS.md identities escape or ignore control and format characters; `install.py --adapter claude-code` refuses a `--dest` that cannot be quoted in the hook command, and a `.claude` directory that links outside the project.
+- `doctor` no longer treats a renewed or released CLAIM as an orphan lease; renewing or releasing a CLAIM that was sent to an alias supersedes every fan-out sibling so the scope is actually freed (#46).
+- `doctor`'s `send_permission:` line no longer says `no rule allows send` when at least one of the compared spellings already has an identical rule (#50).
+- `send` no longer claims a scope is released when the sender still holds it through another unsuperseded CLAIM (#60).
+- Duplicate Identity rows and alias writer lists merge instead of letting the last row win (recipients are no longer lost); `AGENT_MAIL_DIR=~unknownuser` is `NO MAILBOX` (exit 2) instead of a `RuntimeError` traceback (#61).
+- `send` warns when a scoped CLAIM is filed in a linked worktree's own default mailbox (`AGENT_MAIL_DIR` unset), so agents in other worktrees are not excluded by it (#63).
+- `doctor` prints `writable: NO` when this account cannot create files in the mailbox directory (informational; never a FAIL) (#65).
+- `send --to <alias>` warns when a fan-out copy is addressed to a writer that is itself an alias (aliases do not nest; that copy is filed but nobody reads it) (#77).
+- The pickup hook quotes the tool path in the commands it prints so a project directory with spaces or shell metacharacters is still a pasteable command (#78).
+- `send` through a mailbox path that is a symlink loop reports `NO MAILBOX` (exit 2) instead of a `RuntimeError` traceback (#111).
 - Windows: a scoped CLAIM racing the release of the same scope lock could exit 1 (`cannot write to the mailbox ... Access is denied (EACCES); nothing written`) where exit 3 or success is correct. The previous holder unlinks the lock before closing its handle, and a create landing in that window gets Win32 error 5 for a few milliseconds. The lock now looks again, within the same bounded eight attempts, at 5 as well as 32 and 33; a permanent denial is still the one-line exit 1, after the last look (about 80 ms) instead of at once. POSIX is unchanged. Two checks in `selftest.py` run the Windows branch on any platform and fail on the previous code. Seen as rare failures in `stress_test.py`, `test_hardening.py`, `test_adversarial.py` and `test_conformance.py` under load on Windows.
 - `install.py`: an install killed part-way no longer leaves a torn file. The five payload files are copied through the existing `write_atomic` helper (temp file in the same directory, fsync, `os.replace`; the source's permission bits and times are applied as `copy2` did) and `PARTICIPANTS.md` is created the same way. Before, a kill while `PARTICIPANTS.md` was being written left half the template, which every later run kept as "existing"; a kill mid-copy left a truncated `agent_mail.py` or hook. A SIGKILL can still leave a stray `.<name>.<pid>.tmp` beside the target; it is not a payload name and a re-run ignores it. `test_install_interrupt.py` (POSIX only, about 16 s, in every cell of the gate (it skips itself on Windows)) kills the installer at 12 seams in a fresh, an adopt and a v0.5.0-upgrade scenario: 312 PASS / 2 FAIL on the previous installer, 0 FAIL on this one (the file also checks that no payload is ever left torn, which the previous installer fails 10 times).
 - `list`, `inbox`, `status`, `latency`, `show` and `verify` no longer read a mailbox directory this
@@ -323,6 +333,8 @@ behaviour).
 - `scripts/experiment_v2.py`: the smoke gate gains a direct check that no call to the mail command or the notes
   file was refused (recorded per run as `channel_denials`), and every arm's intro says to stay in its checkout and
   to test with the unit tests, not `python3 -c`; the denial limit of 1 per run is kept. Dated amendment.
+- Documentation and tooling recorded since 0.5.0 (no CLI behaviour change on their own): experiment v2 results and the v3/v4 designs and pilots; the performance audit; the stdlib conformance runner; fault-injection results; host evidence and cross-host scenarios; agent-intake and clean-room procedures; demo scripts with measured output; and related index updates.
+- CI: `github/codeql-action` init/analyze 4.39.1 → 4.39.7 (Dependabot actions group, #167).
 
 ### Known limitations
 

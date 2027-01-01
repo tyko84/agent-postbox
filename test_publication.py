@@ -1412,9 +1412,14 @@ class RealBuilds(unittest.TestCase):
             self.assertIn("builder-owner", rules)
         self.assertLessEqual(rules, {"builder-gzip-header", "builder-uid", "builder-owner"})
         # The account that ran this test is in that sdist; it must not be in the report.
+        # Whole-token match only: a short login such as "box" is a substring of the
+        # distribution name ("postbox") and must not count as a disclosure.
         for name in {user, group} - {"", "root"}:
+            if len(name) < 3:
+                continue
+            tok = re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])")
             for line in lines + err.splitlines():
-                self.assertNotIn(name, line)
+                self.assertIsNone(tok.search(line), line)
 
 
 class Preflight(unittest.TestCase):
