@@ -2647,7 +2647,8 @@ no timestamp or high-water mark.
 
 **Explicit acknowledgment.** `digest --to <reader> --ack <id> [--ack <id> ...]` records a
 per-ID empty marker using exclusive creation. A batch validates all IDs
-against the selected reader and refuses a quarantined mailbox before writing.
+against admitted mail addressed to the selected reader before writing.
+Unrelated quarantined entries are skipped with a warning.
 Repeated or concurrent acknowledgments are idempotent. If a batch stops after
 writing some markers, retry it. `--ack` cannot be combined with selection or
 output flags. State has no effect on the shared mailbox, replies or the wire
@@ -2673,5 +2674,6 @@ one ASCII-safe metadata line per row. JSON is ASCII-safe with schema
 `truncated`, `owed_truncated` and `quarantined`, plus a `messages`
 array. Every row contains `id`, `type`, `from`, `subject`,
 `reply_to` and `owes_reply`. Message bodies are omitted. Digest
-reports admitted mail with exit 2 if quarantined files are present. Plain
+warns about quarantined entries and reports admitted mail with exit 0.
+An inaccessible mailbox or required state is a fault. Plain
 `list` and `inbox` retain their existing output and schema.

@@ -3378,6 +3378,14 @@ def test_reader_pickup(root: Path) -> None:
     check("watch distinguishes a directory-listing failure from a quarantined message",
           denied == 2 and "cannot list mailbox" in stderr.getvalue())
 
+    with_reject = cli("digest", "--type", "NOTICE", "--new", "--json")
+    ack_late = cli("digest", "--ack", late)
+    check("quarantine never blocks the watch, digest and ack loop for admitted mail",
+          with_reject.returncode == 0 and late in ids(with_reject) and doc(with_reject)["quarantined"] == 1
+          and with_reject.stderr.count("quarantined mail skipped") == 1
+          and ack_late.returncode == 0 and ack_late.stderr.count("quarantined mail skipped") == 1
+          and cli("watch", "--timeout", "0").returncode == 0 and corrupt.is_file())
+
     # Inject the arrival only when watch has made its first full scan, avoiding an OS scheduling race.
     def arrive(_seconds: float) -> None:
         hand(box, "D5", "ANSWER", "carol", "bob", now, "arrived during watch")

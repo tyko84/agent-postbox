@@ -3744,6 +3744,9 @@ def _addressed_mail(everything: list[Message], identity: str) -> list[Message]:
     return [m for m in everything if match_identity(m.to, identity, aliases=aliases)]
 
 
+_PICKUP_QUARANTINE_WARNING = "warning: quarantined mail skipped; run doctor for details"
+
+
 def cmd_watch(args: argparse.Namespace) -> int:
     identity = _pickup_identity(args.to)
     types, error = _arg_set("--type", args.type, TYPES, upper=True)
@@ -3758,7 +3761,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
     while True:
         everything, rejects = _pickup_mail(box)
         if rejects and not warned:
-            print("warning: quarantined mail skipped; run doctor for details", file=sys.stderr)
+            print(_PICKUP_QUARANTINE_WARNING, file=sys.stderr)
             warned = True
         idx, now = _Index(everything), dt.datetime.now(dt.timezone.utc)
         rows = _unacknowledged(state, _addressed_mail(everything, identity))
@@ -3785,11 +3788,9 @@ def cmd_digest(args: argparse.Namespace) -> int:
     box = mail_dir()
     everything, rejects = _pickup_mail(box)
     rows = _addressed_mail(everything, identity)
-    for reject in rejects:
-        print(reject, file=sys.stderr)
+    if rejects:
+        print(_PICKUP_QUARANTINE_WARNING, file=sys.stderr)
     if args.ack:
-        if rejects:
-            raise PickupError("repair or move quarantined mail before acknowledging messages")
         _acknowledge(_reader_state_dir(box, identity), args.ack, rows)
         return 0
     idx = _Index(everything)
@@ -3811,7 +3812,7 @@ def cmd_digest(args: argparse.Namespace) -> int:
         _print_omitted(len(rows), len(shown), limit, cut)
         for message in messages:
             print(json.dumps(message, ensure_ascii=True))
-    return 2 if rejects else 0
+    return 0
 
 
 def cmd_list(args: argparse.Namespace) -> int:

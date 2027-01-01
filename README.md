@@ -381,7 +381,8 @@ schema is PROTOCOL.md section 37.
 A local scheduler or background shell can run `watch` to check for live,
 unacknowledged mail addressed to the reader. It returns 10 when a message is
 available, 0 at timeout, and 2 if the check fails. The reader's own mail does
-not trigger a wake.
+not trigger a wake. Quarantined entries warn and are skipped, so the reader
+can still acknowledge admitted mail.
 
 Use these commands from an installed checkout. On macOS or Linux, substitute
 a working Python 3.10+ interpreter if your executable has a different name.
@@ -395,7 +396,8 @@ python -X utf8 tools/agent-postbox/agent_mail.py digest --to bob --ack MESSAGE_I
 Run the digest when the watcher returns 10. After handling a row, replace
 `MESSAGE_ID` with its ID; repeat `--ack` to acknowledge several. Viewing
 a digest does not acknowledge anything. `list --new` and `inbox --new` use the same
-state. Ordinary views still show unanswered ASKs, even after acknowledgment.
+state. Ordinary views still show unanswered ASKs, even after acknowledgment. Use
+`inbox --exit-code` without `--new` to list owed work.
 
 Scheduled and remote invocations must run against the same mailbox and use
 the same writable `AGENT_MAIL_STATE_DIR` on the machine executing the commands.
