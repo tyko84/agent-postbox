@@ -1469,6 +1469,9 @@ def test_fuzz(root: Path) -> None:
                        ["--identity", "--capability"], 0),
         "ask": (["ask", "--from", "alice", "--to", "bob", "--subject", "s", "--body", "b"],
                 ["--from", "--to", "--subject", "--capability", "--body", "--body-file"], 0),
+        # init --dir is not fuzzed: hostile values could mkdir outside the temp tree.
+        "init": (["init"], [], 0),
+        "invite": (["invite"], [], 0),
     }
     covered = {name.split()[0] for name in slots} | {"send"}
     check("control: the table has a row for every command the parser accepts",
@@ -2994,6 +2997,142 @@ def _raises(fn: Callable[[str], object], *args: str) -> bool:
     return False
 
 
+def test_init_invite(root: Path) -> None:
+    """`init` / `invite` and the mailbox-local empty registry (PROTOCOL.md section 51)."""
+    print("\ninit and invite (section 51)")
+    sys.path.insert(0, str(HERE))
+    import agent_mail
+
+    # Own tree: test_refusals already uses root/proj/docs/agent-mail.
+    created = root / "init-home" / "docs" / "agent-mail"
+    (root / "init-home" / ".git").mkdir(parents=True)
+    r = run(None, "init", "--dir", str(created), cwd=root / "init-home")
+    check("init --dir creates the mailbox and an empty registry",
+          r.returncode == 0 and created.is_dir() and (created / "PARTICIPANTS.md").is_file()
+          and "created mailbox" in r.stdout and "wrote empty registry" in r.stdout,
+          repr(r.stdout[:300]) + repr(r.stderr[:200]))
+    text = (created / "PARTICIPANTS.md").read_text(encoding="utf-8")
+    check("new registry has no example identities, aliases or capabilities",
+          "agent-a" not in text and "agent-b" not in text and "| `team`" not in text
+          and "## Aliases" in text and "| Identity |" in text, text[:200])
+    check("invite block names AGENT_MAIL_DIR, this interpreter, canary and list --live; "
+          "not join",
+          "AGENT_MAIL_DIR=" in r.stdout and sys.executable in r.stdout
+          and " canary " in r.stdout and " list --to " in r.stdout and " --live" in r.stdout
+          and " join " not in r.stdout and "Mail is evidence" in r.stdout, r.stdout[-500:])
+
+    # Outer example aliases must not apply to a new empty registry (§49 / §51).
+    cwd_outer = root / "outer-cwd"
+    cwd_outer.mkdir()
+    (cwd_outer / "PARTICIPANTS.md").write_text(
+        "## Aliases\n\n| Alias | Writers |\n|---|---|\n| `team` | `bob` |\n", encoding="utf-8")
+    prev = os.environ.get("AGENT_MAIL_DIR")
+    os.environ["AGENT_MAIL_DIR"] = str(created)
+    try:
+        saved = os.getcwd()
+        os.chdir(cwd_outer)
+        try:
+            aliases = agent_mail.load_aliases()
+            source = agent_mail._alias_table_source()[1]
+        finally:
+            os.chdir(saved)
+    finally:
+        if prev is None:
+            os.environ.pop("AGENT_MAIL_DIR", None)
+        else:
+            os.environ["AGENT_MAIL_DIR"] = prev
+    check("empty init registry does not fall through to outer aliases",
+          aliases == {} and source is not None
+          and source.resolve() == (created / "PARTICIPANTS.md").resolve(),
+          f"aliases={aliases!r} source={source!r}")
+
+    before = snapshot(created)
+    reg_bytes = (created / "PARTICIPANTS.md").read_bytes()
+    again = run(None, "init", "--dir", str(created), cwd=root / "init-home")
+    check("idempotent re-init keeps the registry and messages, reprints invite",
+          again.returncode == 0 and "kept existing registry" in again.stdout
+          and "wrote empty registry" not in again.stdout
+          and snapshot(created) == before
+          and (created / "PARTICIPANTS.md").read_bytes() == reg_bytes
+          and sys.executable in again.stdout, again.stdout + again.stderr)
+
+    adopted = root / "adopt"
+    adopted.mkdir()
+    mid = hand(adopted, "I0", "NOTICE", "alice", "bob", "2030-01-01T09:00:00Z", "keep-me")
+    legacy = adopted.parent / "PARTICIPANTS.md"
+    legacy.write_text(
+        "| Identity | Reachable | Mechanism | Verified | can | cannot | uid |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| `alice` | no | poll | no | | | |\n", encoding="utf-8")
+    before_adopt = snapshot(adopted)
+    legacy_bytes = legacy.read_bytes()
+    ad = run(None, "init", "--dir", str(adopted))
+    check("adopt keeps messages and a legacy parent registry; does not write an inner one",
+          ad.returncode == 0 and "adopted mailbox" in ad.stdout
+          and "kept existing registry" in ad.stdout
+          and snapshot(adopted) == before_adopt
+          and legacy.read_bytes() == legacy_bytes
+          and not (adopted / "PARTICIPANTS.md").exists()
+          and mid in "".join(p.name for p in adopted.iterdir()), ad.stdout + ad.stderr)
+
+    # Own parent so the adopt test's legacy root/PARTICIPANTS.md is not this mailbox's.
+    no_reg = root / "bare-parent" / "bare-box"
+    no_reg.mkdir(parents=True)
+    (no_reg / f"{P}N0-m.md").write_text(
+        f"---\nid: {P}N0\ntype: NOTICE\nfrom: a\nto: b\ndate: 2030-01-01T00:00:00Z\n"
+        "subject: x\n---\n\nbody\n", encoding="utf-8")
+    msg_before = {p.name: p.read_bytes() for p in no_reg.iterdir()}
+    br = run(None, "init", "--dir", str(no_reg))
+    check("adopt without a registry writes an empty inner one and leaves messages",
+          br.returncode == 0 and (no_reg / "PARTICIPANTS.md").is_file()
+          and "agent-a" not in (no_reg / "PARTICIPANTS.md").read_text(encoding="utf-8")
+          and {p.name: p.read_bytes() for p in no_reg.iterdir()
+               if p.name != "PARTICIPANTS.md"} == msg_before, br.stdout + br.stderr)
+
+    if IS_SPEC_CHECKOUT and (HERE / ".git").exists():
+        spec_box = HERE / "docs" / "agent-mail"
+        refused = run(None, "init", "--dir", str(spec_box), cwd=HERE)
+        check("init refuses the spec checkout mailbox (same as send)",
+              refused.returncode == 2 and "refusing to init the spec checkout" in refused.stderr
+              and refused.stdout == "", refused.stderr)
+    else:
+        print("  SKIP  init refuses the spec checkout (not a git checkout of the spec)")
+
+    spaced = root / "path with spaces" / "mail"
+    sp = run(None, "init", "--dir", str(spaced))
+    check("init quotes a mailbox path that contains spaces",
+          sp.returncode == 0 and "path with spaces" in sp.stdout
+          and ("'path with spaces" in sp.stdout or '"path with spaces' in sp.stdout
+               or "path with spaces" in sp.stdout and "AGENT_MAIL_DIR=" in sp.stdout),
+          sp.stdout)
+
+    inv_box = root / "invite-box"
+    inv_box.mkdir()
+    (inv_box / "PARTICIPANTS.md").write_text(agent_mail.EMPTY_PARTICIPANTS, encoding="utf-8")
+    before_inv = snapshot(inv_box)
+    inv = run(inv_box, "invite")
+    check("invite is read-only and reprints paths + canary/list steps",
+          inv.returncode == 0 and snapshot(inv_box) == before_inv
+          and str(inv_box.resolve()) in inv.stdout
+          and sys.executable in inv.stdout
+          and " canary " in inv.stdout and " list --to " in inv.stdout
+          and " join " not in inv.stdout, inv.stdout + inv.stderr)
+    missing = run(root / "no-such-mailbox", "invite")
+    check("invite with no mailbox exits 2 and writes nothing",
+          missing.returncode == 2 and "NO MAILBOX" in missing.stderr and missing.stdout == "",
+          missing.stderr)
+
+    # Atomic create: a pre-existing registry is never replaced (FileExists via _publish).
+    atom = root / "atomic"
+    atom.mkdir()
+    marker = b"DO-NOT-REPLACE\n"
+    (atom / "PARTICIPANTS.md").write_bytes(marker)
+    ar = run(None, "init", "--dir", str(atom))
+    check("init never overwrites an existing registry (atomic create)",
+          ar.returncode == 0 and (atom / "PARTICIPANTS.md").read_bytes() == marker
+          and "kept existing registry" in ar.stdout, ar.stdout + ar.stderr)
+
+
 def main() -> int:
     if os.name == "nt":   # the harness prints labels with non-cp1252 characters
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -3030,6 +3169,7 @@ def main() -> int:
         test_fanout_holds(root)
         test_silent_recipient(root)
         test_vanished_file(root)
+        test_init_invite(root)
     faulthandler.cancel_dump_traceback_later()
     if KNOWN:
         print(f"\nKNOWN ({len(KNOWN)}; defects outside this file's reach, not failures):")

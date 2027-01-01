@@ -21,6 +21,14 @@ behaviour).
 
 ### Added
 
+- `init [--dir PATH]` and `invite` (PROTOCOL.md section 51): create or adopt one
+  mailbox with an empty mailbox-local `PARTICIPANTS.md` (no example identities,
+  aliases, or capabilities; Aliases section present so outer example aliases do
+  not fall through), refuse the spec checkout's own mailbox as `send` does, and
+  print a read-only invite block (absolute `AGENT_MAIL_DIR`, this interpreter,
+  manual canary / `list --to <id> --live` steps until `join` exists). Legacy
+  parent registries stay in place; adopting never mutates messages or an
+  existing registry. Compatible with existing discovery and §49 lookup order.
 - `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
   identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
   “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from

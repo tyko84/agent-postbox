@@ -289,13 +289,16 @@ this, in a throwaway mailbox; run it whenever you touch delivery.
   up from the working directory the way git finds `.git`: nearest existing
   `docs/agent-mail` wins. A nested `.git` under an ancestor mailbox is
   occupied -- `send` and `install.py` both refuse to mint a second owner.
-  They also refuse to file into this spec checkout. A missing store is
+  They also refuse to file into this spec checkout. **`init` (§51) is the only
+  command that creates a missing mailbox (including a missing `AGENT_MAIL_DIR`);**
+  every other command still refuses a missing store. A missing store is
   `NO MAILBOX at <path>` exit 2, not an empty list. So is a store this account cannot
   list (mode 000, or no read or search bit): `UNREADABLE MAILBOX at <path>`, exit 2, from every
-  read-only command (`list`, `inbox`, `status`, `latency`, `show`, `verify`), the same refusal
+  read-only command (`list`, `inbox`, `status`, `latency`, `show`, `verify`, `invite`), the same refusal
   `doctor` reports as `store: UNREADABLE`. An unreadable directory never reads as an empty one,
   including when the permission changes between that check and the listing: the load then ends in a
   `REJECT <mailbox>: mailbox cannot be listed (...)` line, which `list` and `inbox` already answer with exit 2.
+  Starting and joining a mailbox is §51.
 
 ---
 
@@ -1956,7 +1959,7 @@ not a contract.
 | When | Added |
 |---|---|
 | `UNREADABLE MAILBOX at <path>` from a read-only command | exit 2, nothing on stdout, a second line on stderr, `hint: ...`: the directory exists but this account cannot list it, so fix the permissions. Before this, `list`, `status` and `inbox` read it as empty and exited 0 (a silent broker is not an empty inbox, §15) |
-| `NO MAILBOX at <path>` from a read-only command | a second line on stderr, `hint: ...`. With `AGENT_MAIL_DIR` set: it must name an existing directory and is never created (§9). Unset: none was found walking up, so set it or install into the project |
+| `NO MAILBOX at <path>` from a read-only command | a second line on stderr, `hint: ...`. With `AGENT_MAIL_DIR` set: it must name an existing directory for this command; only `init` creates it (§9, §51). Unset: none was found walking up, so set it, run `init`, or install into the project |
 | `list`, `inbox`, `latency` exit 2 because files are quarantined | a `hint: ...` line on stderr after the `REJECT` lines: the files are never delivered and never deleted, the listing is complete, and the status stays 2 until they are repaired or moved out |
 | `doctor` prints `canary: UNVERIFIED` or `canary: MISSING_OR_STALE` | indented `  - ...` lines under it on stdout, in the form of the detail lines `doctor` already prints (§33): file one with `canary`, run `doctor` again; for a lapsed canary, also which one expired |
 | `doctor` prints `store: MISSING` | one indented `  - ...` line under it, with the text of the first row |
@@ -2497,13 +2500,15 @@ a young ASK are not counted; nothing is written. `test_cli.py` pins it.
 
 `load_participants` (identities and capabilities) uses the **first** PARTICIPANTS.md that exists among
 the candidates in this order: the mailbox directory, its parent, the working directory, the tool's own
-directory. `load_aliases` (§27) uses the first file that has a **non-empty** Aliases table, so it can fall
-through to a later candidate. That fall-through is deliberate (a mailbox-local file that only declares
-capabilities must not hide a complete table elsewhere) but it can reach a file that is not this mailbox's:
+directory. `load_aliases` (§27) uses the first file that **declares an Aliases table** (the `## Aliases`
+heading, or an Alias/Writers header row), including one with no writer rows, so a new empty registry from
+`init` (§51) does not fall through to an outer example table. A mailbox-local file that only declares
+capabilities and has **no** Aliases section still falls through to a later candidate; that fall-through is
+deliberate (it must not hide a complete table elsewhere) but it can reach a file that is not this mailbox's:
 a public checkout's own example `team -> agent-a, agent-b` fanned a private mailbox's mail out to two
 names its registry never declared. §41 already says the working-directory and tool-adjacent files are not
 this mailbox's; alias lookup did not agree. Found by the Codex session in the cross-host work of
-2026-10-16.
+2026-10-16. `init` warns when the adopted or newly written registry would still fall through (§51).
 
 **Rule.** `send --to <alias>` writes **one** extra line on stderr, after its other output, when the alias
 was found in a file other than the one `load_participants` selects:
@@ -2570,3 +2575,51 @@ concealed. Run `doctor` from another copy of the tool, or use `--probe-hook` fro
 `test_hook_probe.py` pins all of it: the fault matrix (hook silent with exit 0, `doctor` unchanged,
 probe naming each fault), a real mailbox byte-identical after the probe, no leak of message text or
 paths, the 10-second bound, a hand-written command never run, and the crash fix.
+
+## 51. Starting and joining a mailbox
+
+`install.py` already creates a project mailbox and a `PARTICIPANTS.md` with example rows. Agents that
+only receive an absolute tool path and `AGENT_MAIL_DIR` need a way to create or adopt one mailbox and
+to reprint how the next agent joins, without filing into this public checkout.
+
+**Mailbox-local registry.** A new mailbox keeps its participant registry at
+`<mailbox>/PARTICIPANTS.md`. Lookup order for existing files is unchanged (§49): mailbox, parent,
+working directory, tool directory. `init` never writes a working-directory or tool-directory
+registry. If an adopted mailbox already has only a legacy `<parent>/PARTICIPANTS.md`, `init` keeps
+using that file: writing a new inner file would hide its rows, capabilities, and `uid` bindings (§40).
+
+**`init [--dir PATH]`.** Creates or adopts exactly one mailbox, then prints the invite block (§51
+invite). With no options it adopts the mailbox discovery finds, or creates the default
+(`docs/agent-mail` under the project, or the path named by `AGENT_MAIL_DIR` when that variable is
+set). `--dir PATH` names the mailbox explicitly. It writes an **empty** Identity table (no example
+identities, aliases, or capabilities) to `<mailbox>/PARTICIPANTS.md` only when that mailbox has no
+mailbox-owned registry yet (neither `<mailbox>/PARTICIPANTS.md` nor `<parent>/PARTICIPANTS.md`).
+The empty file includes an Aliases section with no rows so alias lookup stops there (§49). Adopting
+keeps every existing message file and every existing registry file untouched. Re-running `init` on
+the same mailbox is idempotent: no second registry, no message edits, invite reprinted. `init`
+refuses the spec checkout's own `docs/agent-mail` the same way `send` does (including when `--dir`
+or a symlink resolves there), exit 2, nothing written. When discovery would mint a second owner
+under an ancestor mailbox, `init` without `--dir` refuses the same way `send` does. Faults fail
+loudly (exit 2): a `--dir` that names an existing non-directory, a path the OS refuses, an
+unwritable parent. Concurrent creates of a new registry use an exclusive publish (same directory,
+temp file, replace); a lost race that finds the file already present treats it as adopt.
+
+**`invite`.** Read-only. Reprints the invite block for the discovered mailbox (or `AGENT_MAIL_DIR`).
+Missing or unreadable mailbox: same `NO MAILBOX` / `UNREADABLE MAILBOX` refusal as other read-only
+commands (§9, §38). The block names the absolute mailbox path as `AGENT_MAIL_DIR`, the absolute tool
+path, and the interpreter that is running this process (not a hard-coded `python3`). Arguments are
+quoted for the shell in use; on Windows a native form is printed separately from the POSIX/Git Bash
+form. The block omits mailbox contents. Until a `join` command exists, the registration steps are
+manual: add your Identity row (Reachable **no**), file a self-addressed `canary`, confirm it with
+`list --to <id> --live`, then poll with `list --to <id> --live` (and `--json` when useful) at
+session start and before shared edits (§7, §8). `invite` must not advertise a command the tool does
+not yet provide.
+
+**Out of scope here.** Pointer files, `--external`, duplicate-mailbox selection, and `join` /
+`join --confirm` are separate; this section does not claim them.
+
+**Invariant a test must pin.** `init` creates a mailbox with an empty mailbox-local registry and
+prints an invite whose paths and interpreter match this process; adopting and re-running leave
+messages and an existing registry byte-identical; `--dir` into the spec checkout's mailbox is
+refused; a new empty registry does not take aliases from an outer file; `invite` writes nothing and
+quotes paths that contain spaces. `test_cli.py` pins it.
