@@ -2502,6 +2502,13 @@ def test_send_permission_line(root: Path) -> None:
     """`doctor` says whether Claude Code's allow rules cover `send` (PROTOCOL.md section
     41). Informational only: it never changes the exit status and never writes a rule."""
     head = "send_permission: claude-code"
+    # The interpreter word doctor puts in the rules: whatever python_cmd() prints here
+    # (`python3` on most hosts; on Windows the Store alias is skipped, so often `python`).
+    pyw = subprocess.run([sys.executable, "-I", "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                          "import agent_mail; print(agent_mail.python_cmd())", str(HERE)],
+                         capture_output=True, text=True, env={**BASE_ENV},
+                         timeout=STEP_TIMEOUT).stdout.strip()
+    check("the interpreter word is known (control for the rules below)", bool(pyw), pyw)
 
     def project(name: str, settings: str | None) -> Path:
         d = root / name
@@ -2521,13 +2528,13 @@ def test_send_permission_line(root: Path) -> None:
     check("dontAsk and no rule: says every send is refused, names the exact rule to add, "
           "and that Postbox adds nothing",
           "defaultMode 'dontAsk'" in r.stdout and "refuses every `send`" in r.stdout
-          and "Bash(python3 \"" in r.stdout and "never adds a rule for you" in r.stdout,
+          and f"Bash({pyw} \"" in r.stdout and "never adds a rule for you" in r.stdout,
           r.stdout[-700:])
     check("it warns that a heading line inside --body is refused even with a rule",
           "starts with `#`" in r.stdout and "--body-file -" in r.stdout, r.stdout[-400:])
     check("it is information: same exit status as a project with no .claude directory",
           r.returncode == r_bare.returncode, f"{r.returncode} vs {r_bare.returncode}")
-    spelled = f'Bash(python3 "{os.path.abspath(TOOL)}" *)'
+    spelled = f'Bash({pyw} "{os.path.abspath(TOOL)}" *)'
     ruled = project("sp-rule", json.dumps({"permissions": {"allow": [spelled]}}))
     r = run(None, "doctor", cwd=ruled)
     check("an identical rule is reported as allowing send, without telling the user to add one",
@@ -2556,7 +2563,7 @@ def test_send_permission_line(root: Path) -> None:
     copy = inst / "tools" / "agent-postbox" / "agent_mail.py"
     shutil.copy(TOOL, copy)
     (inst / ".claude").mkdir()
-    abs_rule = f'Bash(python3 "{os.path.abspath(copy)}" *)'
+    abs_rule = f'Bash({pyw} "{os.path.abspath(copy)}" *)'
     (inst / ".claude" / "settings.local.json").write_text(
         json.dumps({"permissions": {"defaultMode": "dontAsk", "allow": [abs_rule]}}), encoding="utf-8")
     r = subprocess.run([sys.executable, "-I", str(copy), "doctor"], capture_output=True, text=True,
@@ -2565,7 +2572,7 @@ def test_send_permission_line(root: Path) -> None:
           "never as 'no rule allows send'",
           f"allowed by an identical rule: {abs_rule}" in r.stdout
           and "no rule allows" not in r.stdout and "refuses every `send`" not in r.stdout
-          and "Bash(python3 tools/agent-postbox/agent_mail.py *)" in r.stdout
+          and f"Bash({pyw} tools/agent-postbox/agent_mail.py *)" in r.stdout
           and "spellings without an identical rule" in r.stdout, r.stdout[-900:])
     check("it says which spelling the pickup hook's Reply line prints",
           "Reply line prints" in r.stdout, r.stdout[-500:])

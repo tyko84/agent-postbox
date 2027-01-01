@@ -55,6 +55,12 @@ INSTALL = HERE / "install.py"
 HOSTS_DOC = HERE / "docs" / "hosts.md"
 TIMEOUT = 120
 
+# On Windows a child run with -I ignores PYTHONUTF8 and writes piped stdout in the ANSI code
+# page; the parent (often UTF-8 mode) decodes it as UTF-8 and a lone non-ASCII byte kills the
+# reader thread, leaving stdout None. Ask the child for UTF-8 mode and decode as UTF-8.
+UTF8 = ["-X", "utf8"] if os.name == "nt" else []
+UTF8_KW = {"encoding": "utf-8"} if os.name == "nt" else {}
+
 # The installer deliberately probes the portable command it will commit.  This
 # test process may itself be newer than the system `python3` (as on macOS), so
 # supply a test-only portable `python3` that invokes the current interpreter.
@@ -324,8 +330,9 @@ class ThirdPartyClosureHook(unittest.TestCase):
 
 def install(project: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     install_env = clean_env(**env)
-    return subprocess.run([sys.executable, "-I", str(INSTALL), str(project), *args],
-                          capture_output=True, text=True, timeout=TIMEOUT, env=install_env)
+    return subprocess.run([sys.executable, "-I", *UTF8, str(INSTALL), str(project), *args],
+                          capture_output=True, text=True, timeout=TIMEOUT, env=install_env,
+                          **UTF8_KW)
 
 
 def tree(root: Path) -> dict[str, bytes]:
@@ -409,8 +416,9 @@ class CodexInstall(unittest.TestCase):
             if old is None:
                 self.skipTest("no Python older than 3.10 here")
             before = tree(self.project)
-            cp = subprocess.run([old, "-I", str(INSTALL), str(self.project), *extra],
-                                capture_output=True, text=True, timeout=TIMEOUT, env=clean_env())
+            cp = subprocess.run([old, "-I", *UTF8, str(INSTALL), str(self.project), *extra],
+                                capture_output=True, text=True, timeout=TIMEOUT, env=clean_env(),
+                                **UTF8_KW)
             self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
             self.assertIn("needs Python 3.10 or newer", cp.stderr)
             self.assertRegex(cp.stderr, r"running 3\.\d+")
@@ -917,9 +925,9 @@ class SettingsWrite(unittest.TestCase):
     def killed(self, adapter: str) -> subprocess.CompletedProcess[str]:
         script = self.root / "killed_write.py"
         script.write_text(KILLED_WRITE % str(INSTALL), encoding="utf-8")
-        return subprocess.run([sys.executable, "-I", str(script), str(self.project),
+        return subprocess.run([sys.executable, "-I", *UTF8, str(script), str(self.project),
                                "--adapter", adapter], capture_output=True, text=True,
-                              timeout=TIMEOUT, env=clean_env())
+                              timeout=TIMEOUT, env=clean_env(), **UTF8_KW)
 
     def test_a_write_killed_midway_leaves_the_users_file_whole(self) -> None:
         for adapter, config in self.files.items():
@@ -1319,6 +1327,60 @@ class PrintedCommandQuoting(unittest.TestCase):
 
     def test_quote_dollar_and_backtick_in_the_path(self) -> None:
         self.check("it's a \"q\" $HOME `x` dir")
+
+
+class PrintedInterpreter(unittest.TestCase):
+    """The interpreter in the printed `read:`/`Reply:` lines must be one that runs. Stock
+    Windows has a `python3.exe` App Execution Alias that opens the Store and exits 49, and
+    `shutil.which` finds it (seen 2027-01-01 on Windows 11: every printed command failed)."""
+
+    STUB = r"D:\apps\Microsoft\WindowsApps\python3.EXE"   # the rule reads only the folder name
+    REAL = r"D:\apps\Programs\Python\Python312\python.EXE"
+
+    def pick(self, platform: str, found: dict[str, str], exe: str = sys.executable) -> str:
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("agent_mail_pick", TOOL)
+        assert spec is not None and spec.loader is not None
+        am = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(am)
+        with mock.patch.object(am.shutil, "which", lambda name: found.get(name)), \
+                mock.patch.object(am.sys, "platform", platform), \
+                mock.patch.object(am.sys, "executable", exe):
+            return str(am.python_cmd())
+
+    def test_windows_skips_the_store_alias_for_the_real_python(self) -> None:
+        self.assertEqual(self.pick("win32", {"python3": self.STUB, "python": self.REAL}), "python")
+
+    def test_windows_with_only_aliases_prints_this_interpreter_quoted(self) -> None:
+        both = {"python3": self.STUB, "python": self.STUB.replace("python3", "python")}
+        self.assertEqual(self.pick("win32", both, r"C:\Program Files\Python312\python.exe"),
+                         r'"C:\Program Files\Python312\python.exe"')
+        self.assertEqual(self.pick("win32", both, r"C:\Python312\python.exe"), r"C:\Python312\python.exe")
+
+    def test_posix_keeps_python3(self) -> None:
+        # positive control: the Windows rule touches nothing elsewhere
+        self.assertEqual(self.pick("linux", {"python3": "/usr/bin/python3", "python": "/usr/bin/python"}),
+                         "python3")
+        self.assertEqual(self.pick("darwin", {"python": "/usr/local/bin/python"}), "python")
+
+    @unittest.skipUnless(sys.platform == "win32", "the Store alias exists on Windows only")
+    def test_the_printed_interpreter_runs_here(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="test-adapters-")
+        self.addCleanup(tmp.cleanup)
+        box = Path(tmp.name).resolve() / "mail"
+        box.mkdir()
+        send(box, type="ASK", **{"from": "alice"}, to="bob", subject="q?")
+        cp = subprocess.run([sys.executable, "-I", str(HOOK)], capture_output=True, text=True,
+                            timeout=TIMEOUT, cwd=tmp.name,
+                            env=clean_env(AGENT_MAIL_DIR=str(box), AGENT_MAIL_IDENTITY="bob"))
+        reply = [ln for ln in cp.stdout.splitlines() if ln.startswith("Reply: ")]
+        self.assertEqual(len(reply), 1, cp.stdout + cp.stderr)
+        cmd = reply[0].removeprefix("Reply: ")
+        py = cmd[1:cmd.index('"', 1)] if cmd.startswith('"') else cmd.split(" ", 1)[0]
+        run = subprocess.run([py, "-c", "print('interpreter ok')"], capture_output=True, text=True,
+                             timeout=TIMEOUT, env=clean_env())
+        self.assertEqual((run.returncode, run.stdout.strip()), (0, "interpreter ok"), f"{py}: {run.stderr}")
 
 
 class PickupOutputShape(unittest.TestCase):

@@ -62,6 +62,11 @@ SIGKILL = getattr(signal, "SIGKILL", signal.SIGTERM)   # Windows: Popen.send_sig
 HERE = Path(__file__).resolve().parent
 KILLED_RC = -9 if os.name != "nt" else 1   # what Popen.kill() leaves: SIGKILL / TerminateProcess
 SENTINEL = "END-OF-BODY-SENTINEL"
+# On Windows a child run with -I ignores PYTHONUTF8 and writes its piped stdout in the ANSI
+# code page; the parent (often UTF-8 mode) decodes it as UTF-8 and a lone non-ASCII byte kills
+# the reader thread, leaving stdout None. Ask the child for UTF-8 mode and decode as UTF-8.
+UTF8 = ["-X", "utf8"] if os.name == "nt" else []
+UTF8_KW = {"encoding": "utf-8"} if os.name == "nt" else {}
 STEP_TIMEOUT = 300   # seconds; any single child
 WATCHDOG = 900       # seconds; the whole run
 
@@ -257,8 +262,9 @@ def fi_env(box: Path, **extra: str) -> dict[str, str]:
 
 def fi_cli(box: Path, *argv: str, ident: str = "") -> subprocess.CompletedProcess[str]:
     env = fi_env(box, **({"AGENT_MAIL_IDENTITY": ident} if ident else {}))
-    return subprocess.run([sys.executable, "-I", str(HERE / "agent_mail.py"), *argv], env=env,
-                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    return subprocess.run([sys.executable, "-I", *UTF8, str(HERE / "agent_mail.py"), *argv], env=env,
+                          capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                          **UTF8_KW)
 
 
 def fi_spawn(box: Path, argv: list[str], target: int = -1, log: str = "", ready: str = "",
@@ -266,8 +272,8 @@ def fi_spawn(box: Path, argv: list[str], target: int = -1, log: str = "", ready:
     code = FI_CHILD.replace("@WT@", repr(str(HERE))).replace("@ARGV@", repr(list(argv)))
     env = fi_env(box, FI_TARGET=str(target), FI_LOG=log, FI_READY=ready, FI_PATCH=patch,
                  FI_STALLS=stalls)
-    return subprocess.Popen([sys.executable, "-I", "-c", code], env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    return subprocess.Popen([sys.executable, "-I", *UTF8, "-c", code], env=env, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **UTF8_KW)
 
 
 def fi_trace(box: Path, argv: list[str], tmp: Path) -> tuple[int, list[str]]:
@@ -377,9 +383,9 @@ def fi_readers(box: Path, full: bool) -> list[str]:
                 json.loads(p.stdout)
             except ValueError as e:
                 bad.append(f"{argv[0]} --json is not JSON: {e}")
-    h = subprocess.run([sys.executable, "-I", str(HERE / "hooks" / "agent_mail_check.py")],
+    h = subprocess.run([sys.executable, "-I", *UTF8, str(HERE / "hooks" / "agent_mail_check.py")],
                        env=fi_env(box, AGENT_MAIL_IDENTITY="bob"), capture_output=True, text=True,
-                       timeout=60, stdin=subprocess.DEVNULL)
+                       timeout=60, stdin=subprocess.DEVNULL, **UTF8_KW)
     if h.returncode != 0 or "Traceback" in h.stderr + h.stdout:
         bad.append(f"hook: exit {h.returncode} {h.stderr[-160:]}")
     if fi_snapshot(box) != before:
@@ -839,8 +845,9 @@ def fi_hostile(root: Path, only: tuple[str, ...] = ()) -> tuple[int, list[str]]:
                      ["inbox", "--to", "bob", "--json"], ["status"], ["status", "--json"], ["doctor"],
                      ["show", FI_GOOD], ["show", FI_GOOD, "--json"]):
             try:
-                p = subprocess.run([sys.executable, "-I", str(HERE / "agent_mail.py"), *argv], env=fi_env(box),
-                                   capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+                p = subprocess.run([sys.executable, "-I", *UTF8, str(HERE / "agent_mail.py"), *argv], env=fi_env(box),
+                                   capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                   **UTF8_KW)
             except subprocess.TimeoutExpired:
                 bad.append(f"{name}: {' '.join(argv)} did not finish")
                 continue
@@ -853,9 +860,9 @@ def fi_hostile(root: Path, only: tuple[str, ...] = ()) -> tuple[int, list[str]]:
                 except ValueError:
                     bad.append(f"{name}: {' '.join(argv)} is not JSON")
         try:
-            hk = subprocess.run([sys.executable, "-I", str(HERE / "hooks" / "agent_mail_check.py")],
+            hk = subprocess.run([sys.executable, "-I", *UTF8, str(HERE / "hooks" / "agent_mail_check.py")],
                                 env=fi_env(box, AGENT_MAIL_IDENTITY="bob"), capture_output=True, text=True,
-                                timeout=60, stdin=subprocess.DEVNULL)
+                                timeout=60, stdin=subprocess.DEVNULL, **UTF8_KW)
             if hk.returncode != 0 or "Traceback" in hk.stderr + hk.stdout or "\x1b" in hk.stdout:
                 bad.append(f"{name}: hook exit {hk.returncode}")
             if "good" not in hk.stdout and name != "two files with one id":
@@ -959,9 +966,9 @@ def fi_participants(root: Path, only: tuple[str, ...] = ()) -> tuple[int, list[s
                 except ValueError:
                     bad.append(f"{name}: status --json is not JSON")
         try:
-            hk = subprocess.run([sys.executable, "-I", str(HERE / "hooks" / "agent_mail_check.py")],
+            hk = subprocess.run([sys.executable, "-I", *UTF8, str(HERE / "hooks" / "agent_mail_check.py")],
                                 env=fi_env(box, AGENT_MAIL_IDENTITY="bob"), capture_output=True, text=True,
-                                timeout=60, stdin=subprocess.DEVNULL)
+                                timeout=60, stdin=subprocess.DEVNULL, **UTF8_KW)
             if hk.returncode != 0 or "Traceback" in hk.stderr + hk.stdout:
                 bad.append(f"{name}: hook exit {hk.returncode} {hk.stderr[-100:]!r}")
         except subprocess.TimeoutExpired:
