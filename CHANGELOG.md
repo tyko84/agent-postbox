@@ -17,6 +17,14 @@ behaviour).
   kill indefinitely, and a non-cp1252 character in a test's output killed the reporting thread on
   Windows. `test_publication.py` keeps the timeout at least two minutes under every job limit.
 
+### Changed
+
+- CI: the `selftest` macOS cells run Python 3.10, 3.12 and 3.14 (Linux keeps 3.10 to 3.14).
+  GitHub Free runs at most 5 macOS jobs at once per account. Each run asked for 6, and the
+  required cells that got no runner were cancelled without running a step. The required checks
+  drop `selftest (macos-latest, 3.11)` and `selftest (macos-latest, 3.13)`: twelve, not fourteen
+  (`docs/release-process.md`). No change to the tool.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

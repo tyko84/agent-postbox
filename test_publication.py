@@ -1868,6 +1868,22 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("line 139\n", text)   # the tail only: TAIL_LINES is 60
         self.assertIn("::error::cancelled while running: stuck.py", text)
 
+    def test_one_run_asks_for_fewer_macos_jobs_than_the_free_plan_runs_at_once(self) -> None:
+        # GitHub Free: at most 5 concurrent macOS jobs per account. A run that asks for more
+        # leaves a required cell without a runner, and that cell ends cancelled with no step.
+        ci = self.jobs("ci.yml")
+        m = re.search(r'^\s+python: \[(.*)\]$', ci["selftest"], re.M)
+        assert m is not None
+        pythons = re.findall(r'"(3\.\d+)"', m.group(1))
+        excluded = re.findall(r'- os: macos-latest\n\s+python: "(3\.\d+)"', ci["selftest"])
+        self.assertEqual(sorted(excluded), ["3.11", "3.13"])
+        macos = [p for p in pythons if p not in excluded]
+        self.assertEqual(macos, ["3.10", "3.12", "3.14"])   # 3.12 carries --with-once
+        self.assertIn("macos-latest", ci["reproducible"])
+        self.assertLessEqual(len(macos) + 1, 4, "selftest macOS cells + reproducible (macos-latest)")
+        # positive control: the old matrix would have asked for 6
+        self.assertEqual(len(pythons) + 1, 6)
+
     def test_the_selftest_job_keeps_every_cell_and_gives_the_once_scripts_to_3_12(self) -> None:
         job = self.jobs("ci.yml")["selftest"]
         self.assertIn("matrix.python == '3.12' && '--with-once'", job)
@@ -1898,6 +1914,12 @@ class Workflows(unittest.TestCase):
             self.assertNotIn("\n    name:", "\n" + ci[job], f"{job}: a name: renames the required check")
         self.assertIn("        os: [ubuntu-latest, macos-latest]\n", ci["selftest"])
         self.assertIn('        python: ["3.10", "3.11", "3.12", "3.13", "3.14"]\n', ci["selftest"])
+        # macOS runs 3.10, 3.12 and 3.14 only: the account's cap is 5 macOS jobs at once
+        self.assertIn("        exclude:\n"
+                      "          - os: macos-latest\n"
+                      '            python: "3.11"\n'
+                      "          - os: macos-latest\n"
+                      '            python: "3.13"\n', ci["selftest"])
         self.assertIn("    runs-on: ${{ matrix.os }}\n", ci["selftest"])
         for job in ("lint", "packaging", "publication"):
             self.assertNotIn("matrix", ci[job], job)
