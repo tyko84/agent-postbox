@@ -7,6 +7,10 @@ behaviour).
 
 ## [Unreleased]
 
+### Changed
+
+- The README opens with the takeover demo, with commands for macOS, Linux, and Windows PowerShell.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added
