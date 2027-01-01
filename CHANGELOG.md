@@ -7,6 +7,14 @@ behaviour).
 
 ## [Unreleased]
 
+### Added
+
+- `hooks/claim_guard.py`: an opt-in, read-only edit-time claim guard for Claude Code (`PreToolUse`
+  on Edit, Write, MultiEdit and NotebookEdit). Before an edit to a file under another agent's live
+  CLAIM (scope = the project-relative path, bare or `file:`, matched exactly), the host asks the
+  human (`AGENT_MAIL_GUARD=ask`, the default) or refuses while the holder is active (`block`);
+  `off` disables it. It fails open. No message or protocol change: `docs/claim-guard.md`.
+
 ### Fixed
 
 - `scripts/ci_run.py` (CI only, no change to the tool): a hung test script is killed, together
