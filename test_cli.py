@@ -3332,6 +3332,22 @@ def test_reader_pickup(root: Path) -> None:
           and ids(owed) == [mine])
     check("watch ignores self-mail even when it is unacknowledged",
           cli("watch", "--timeout", "0").returncode == 0)
+    default_root = root / ("local-" + "a" * max(1, 158 - len(str(root)) - 7))
+    state_env = "LOCALAPPDATA" if os.name == "nt" else "XDG_STATE_HOME"
+    default_env = {"AGENT_MAIL_STATE_DIR": "", state_env: str(default_root)}
+    default_state = default_root / "agent-mail"
+    if os.name == "nt":
+        default_state /= "state"
+    default_rows = cli("digest", "--new", "--json", **default_env)
+    no_write = not default_root.exists()
+    default_ack = cli("digest", "--ack", ask, **default_env)
+    markers = list(default_state.glob("*/" + ask))
+    check("default per-user state works under a deep directory, and reads do not create it",
+          no_write and ask in ids(default_rows) and default_ack.returncode == 0
+          and len(markers) == 1 and markers[0].read_bytes() == b""
+          and ask not in ids(cli("digest", "--new", "--json", **default_env)),
+          default_ack.stderr)
+
     late = hand(box, "D1", "NOTICE", "alice", "bob", now, "late same-second filing")
     check("a lower ID filed after acknowledgment survives type filtering and the row limit",
           ids(cli("list", "--new", "--type", "NOTICE", "--limit", "1", "--json")) == [mine]

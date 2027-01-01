@@ -3694,7 +3694,8 @@ def _reader_state_dir(box: Path, identity: str) -> Path:
             root = (xdg if xdg.is_absolute() else Path.home() / ".local" / "state") / "agent-mail"
         box, root = box.resolve(), root.resolve()
         key = hashlib.sha256(os.fsencode(os.path.normcase(str(box))) + b"\0" + identity.encode("ascii"))
-        namespace = root / key.hexdigest()
+        # Leave room for the marker ID on Windows paths with a deep state root.
+        namespace = root / key.hexdigest()[:32]
         state = namespace.resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise PickupError(f"cannot resolve reader state: {exc}") from exc
