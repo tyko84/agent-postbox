@@ -19,7 +19,14 @@ A CLAIM counts when it is:
 * on a scope that is exactly the file's path relative to the project root, with forward
   slashes, either bare (`src/billing.py`) or with a `file:` prefix (`file:src/billing.py`).
 
-Matching is exact and case-sensitive, the same rule the CLAIM refusal uses. A claim on a
+The path is relative to the checkout the file is in. In a linked worktree of the same
+repository (`git worktree add`, one per agent), `README.md` is the same scope as in the main
+checkout, even when `CLAUDE_PROJECT_DIR` names the main checkout. A different repository's
+`README.md` is not.
+
+Matching is exact and case-sensitive, the same rule the CLAIM refusal uses. On a
+case-insensitive file system (Windows, default macOS), an edit to `readme.md` is not
+guarded by a claim on `README.md`: claim the spelling the repository uses. A claim on a
 part of a file (`agent_mail.py:python_cmd`) or on a folder does not match an edit to the
 whole file. Folder and prefix scopes would need new scope semantics, which would be a
 protocol change. To be guarded, claim the path the editor will touch:

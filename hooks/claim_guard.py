@@ -45,10 +45,46 @@ def _clip(value: object) -> str:
     return text if len(text) <= MAX_FIELD else text[:MAX_FIELD] + "..."
 
 
-def candidate_scopes(path: Path, root: Path) -> list[str]:
-    """The scopes that name this file: its project-relative path, bare and `file:`."""
+def git_common_dir(worktree: Path) -> Path | None:
+    """The repository a checkout belongs to: `<root>/.git` for a main checkout, or the
+    `commondir` a linked worktree's `.git` file points through. Read from files, no git."""
+    dot = worktree / ".git"
     try:
-        rel = path.resolve().relative_to(root.resolve()).as_posix()
+        if dot.is_dir():
+            return dot.resolve()
+        if dot.is_file():
+            line = dot.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir:"):
+                return None
+            gitdir = (worktree / line[len("gitdir:"):].strip()).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                return (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def checkout_root(path: Path, root: Path) -> Path:
+    """Where `path` is relative to. The project root, unless `path` sits in another
+    checkout of the same repository (a linked worktree, the house rule for agents):
+    a claim names a repository path, whichever worktree the edit happens in."""
+    resolved = path.resolve()
+    for parent in resolved.parents:
+        if (parent / ".git").exists():
+            if parent != root.resolve():
+                mine = git_common_dir(root.resolve())
+                if mine is not None and git_common_dir(parent) == mine:
+                    return parent
+            break
+    return root
+
+
+def candidate_scopes(path: Path, root: Path) -> list[str]:
+    """The scopes that name this file: its repository-relative path, bare and `file:`."""
+    try:
+        rel = path.resolve().relative_to(checkout_root(path, root).resolve()).as_posix()
     except ValueError:
         return []
     return [rel, f"file:{rel}"]

@@ -105,6 +105,31 @@ class ClaimGuard(unittest.TestCase):
                 self.assertEqual(code, 0)
                 self.assertIsNone(out)
 
+    def test_an_edit_in_a_linked_worktree_of_the_same_repo_is_guarded(self) -> None:
+        # Every agent works in its own worktree (CONTRIBUTING), while CLAUDE_PROJECT_DIR may
+        # name the main checkout: the claim names a repository path, not a checkout path.
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        main = Path(self.tmp.name) / "repo"
+        main.mkdir()
+        def run(*args: str) -> None:
+            subprocess.run([*git, *args], env=self.env, capture_output=True, check=True)
+        run("init", "-q", str(main))
+        (main / "README.md").write_text("x\n", encoding="utf-8")
+        run("-C", str(main), "add", "README.md")
+        run("-C", str(main), "commit", "-q", "-m", "init")
+        wt = Path(self.tmp.name) / "wt-b"
+        run("-C", str(main), "worktree", "add", "-q", str(wt))
+        other = Path(self.tmp.name) / "unrelated"
+        run("init", "-q", str(other))
+        self.env["CLAUDE_PROJECT_DIR"] = str(main)
+        self.claim("bob", "README.md")
+        self.assertIsNotNone(self.guard(target=str(main / "README.md"))[1], "positive control")
+        _, out = self.guard(target=str(wt / "README.md"))
+        assert out is not None, "an edit in a linked worktree of the same repository went unguarded"
+        self.assertIn("'bob' holds README.md", out["permissionDecisionReason"])
+        self.assertIsNone(self.guard(target=str(other / "README.md"))[1],
+                          "a different repository's README.md is not the claimed file")
+
     def test_a_broken_mailbox_never_blocks_an_edit(self) -> None:
         self.claim("bob", "src/billing.py")
         self.assertIsNotNone(self.guard()[1], "positive control")
