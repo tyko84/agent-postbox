@@ -1813,6 +1813,61 @@ class Workflows(unittest.TestCase):
                 for var in mod.GIT_REPO_VARS:
                     self.assertIn(f'"{var}"', body, f"{rel} starts git without scrubbing {var}")
 
+    def test_the_per_script_timeout_fires_before_the_job_limit(self) -> None:
+        # A job that GitHub cancels prints nothing about the script that hung: ci_run must
+        # kill it, and say so, first. Two minutes of margin cover checkout and setup-python.
+        mod = self.runner()
+        jobs = self.jobs("ci.yml")
+        for name in ("selftest", "selftest-windows"):
+            m = re.search(r"^\s+timeout-minutes: (\d+)$", jobs[name], re.M)
+            assert m is not None, name
+            self.assertLessEqual(mod.TIMEOUT + 120, int(m.group(1)) * 60,
+                                 f"ci_run.py TIMEOUT ({mod.TIMEOUT} s) leaves no margin in {name}")
+        self.assertLess(mod.HEARTBEAT, mod.TIMEOUT)
+
+    def test_a_hung_script_is_killed_with_its_children_and_its_output_is_kept(self) -> None:
+        # The grandchild keeps the script's stdout open: a pipe would block the wait after
+        # the kill until the grandchild exits. Output goes to a file, the tree is killed.
+        mod = self.runner()
+        code = ("import subprocess, sys, time\n"
+                "print('partial-marker')\n"
+                "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+                "time.sleep(120)\n")
+        begin = time.monotonic()
+        _, rc, _, out = mod.run_one(mod.Test(("-c", code), 1), sys.executable, timeout=3)
+        self.assertLess(time.monotonic() - begin, 60)
+        self.assertEqual(rc, 124, out)
+        self.assertIn("partial-marker", out)   # written before the hang, kept through the kill
+        self.assertIn("[ci_run: timed out after 3 s", out)
+
+    def test_a_long_script_is_named_while_it_runs_and_output_survives_a_code_page(self) -> None:
+        mod = self.runner()
+        code = "import sys, time\nsys.stdout.buffer.write('\\u0662\\u2192\\n'.encode())\ntime.sleep(2.5)\n"
+        buf = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")   # a legacy Windows console
+        failed = mod.run([mod.Test(("-c", code), 1)], 1, out=buf, heartbeat=1)
+        buf.flush()
+        log = buf.buffer.getvalue().decode("cp1252")
+        self.assertEqual(failed, 0, log)
+        self.assertIn("ci_run: still running: -c import sys", log)
+        self.assertIn("::group::ok -c import sys", log)
+
+    def test_a_cancelled_run_names_what_was_running_and_prints_its_last_lines(self) -> None:
+        mod = self.runner()
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "out.log"
+            log.write_text("".join(f"line {i}\n" for i in range(200)), encoding="utf-8")
+            proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"],
+                                    start_new_session=True)
+            buf = io.StringIO()
+            mod.report_cancel({"stuck.py": (time.monotonic() - 42, str(log), proc)}, 15, buf)
+            self.assertIsNotNone(proc.wait(timeout=30))   # and it was killed
+        text = buf.getvalue()
+        self.assertIn("cancelled (signal 15) with 1 script(s) running", text)
+        self.assertRegex(text, r"--- stuck.py: running for 4\d s")
+        self.assertIn("line 199\n", text)
+        self.assertNotIn("line 139\n", text)   # the tail only: TAIL_LINES is 60
+        self.assertIn("::error::cancelled while running: stuck.py", text)
+
     def test_the_selftest_job_keeps_every_cell_and_gives_the_once_scripts_to_3_12(self) -> None:
         job = self.jobs("ci.yml")["selftest"]
         self.assertIn("matrix.python == '3.12' && '--with-once'", job)

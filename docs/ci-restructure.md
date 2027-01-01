@@ -97,8 +97,15 @@ Risks, stated: (1) the timing-sensitive assertions in `test_hardening` and `test
 with other scripts. `docs/test-inventory.md` section 2 saw no flake with load average up to 140 on 16
 cores, and those budgets scale with the measured pace, but a slow macOS runner is where one would show
 first. If a flake appears, run the offender alone by moving it to a second `ci_run.py` call, or use
-`--jobs 2`. (2) Logs now arrive per script when it ends instead of live; a hung script is cut at 900 s and
-named.
+`--jobs 2`. (2) Logs now arrive per script when it ends instead of live. A hung script was meant to be
+cut at 900 s and named, but 900 s was the whole job limit, so GitHub cancelled the job first and the log
+never said which script hung (the macOS cells from 2026-12-15 on). Now the per-script timeout is 480 s,
+a test keeps it two minutes under every `ci_run.py` job's `timeout-minutes`, the script and the
+processes it started are killed together (output goes to a file, so a grandchild holding it open cannot
+block the wait), a `still running:` line names every script past 60 s each minute, and a cancelled run
+prints the last 60 lines of each script still running. None of this helps a job that never got a runner:
+the cancelled macOS cells since 2026-12-15 show `runner_id` 0 and no steps, so nothing ran and
+the log is empty. That failure is outside `ci_run.py`.
 
 ## Not changed
 

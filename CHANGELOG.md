@@ -7,6 +7,16 @@ behaviour).
 
 ## [Unreleased]
 
+### Fixed
+
+- `scripts/ci_run.py` (CI only, no change to the tool): a hung test script is killed, together
+  with the processes it started, at 480 s, before the job limit, and the output it wrote so far
+  is printed. A `still running:` line names every script running past 60 s each minute, and a
+  cancelled run prints the last lines of each script still running. Before, the per-script
+  timeout equalled the 15-minute job limit, a grandchild holding the output pipe could block the
+  kill indefinitely, and a non-cp1252 character in a test's output killed the reporting thread on
+  Windows. `test_publication.py` keeps the timeout at least two minutes under every job limit.
+
 ## [0.6.0] - 2027-01-01
 
 ### Added
