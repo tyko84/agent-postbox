@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -701,8 +702,11 @@ def identity_binding(root: Path) -> None:
         outs = [run(ibox, "status", "--now", IDENT_NOW).stdout, run(ibox, "doctor").stdout,
                 send(ibox, frm="bob", to="alice", subj="x").stderr,
                 json.dumps(status_json(ibox)["identity"])]
-        leak = [o for o in outs if my_name in "\n".join(
-            ln for ln in o.splitlines() if "mailbox" not in ln)]
+        # Whole-token match only: a short login such as "box" is a substring of ordinary
+        # product words ("inbox", "postbox") and must not count as a disclosure.
+        name_tok = re.compile(rf"(?<![A-Za-z0-9]){re.escape(my_name)}(?![A-Za-z0-9])")
+        leak = [o for o in outs if name_tok.search("\n".join(
+            ln for ln in o.splitlines() if "mailbox" not in ln))]
         check("no user name from the password database is ever printed: with numeric bindings "
               "only, this user's name appears in no status, doctor, refusal or JSON line",
               not leak or len(my_name) < 3, my_name + " in " + str(leak)[:200])

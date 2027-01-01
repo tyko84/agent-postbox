@@ -291,7 +291,13 @@ class Packaging(unittest.TestCase):
         base = Path(self.tmp.name)
         box = base / "pipe-mailbox"
         box.mkdir()
-        for i in range(1500):   # a listing far larger than a pipe buffer
+        # Listing must exceed io.DEFAULT_BUFFER_SIZE so a mid-output reader leaving still
+        # fails a write. Python 3.14 raised the default from 8 KiB to 128 KiB; with 1500
+        # rows (~116 KiB) the whole listing fitted in one buffer, so `grep -m1` could exit
+        # after the writer had already finished — PROTOCOL.md section 35 then correctly
+        # allows exit 0 ("output already complete"). Aim for about 2× the buffer.
+        n_msgs = max(1500, (2 * io.DEFAULT_BUFFER_SIZE) // 70)
+        for i in range(n_msgs):
             mid = f"01ARZ3NDEKTSV4RRFFQ6{i:06d}"
             (box / f"{mid}-p.md").write_text(
                 f"---\nid: {mid}\ntype: NOTICE\nfrom: alice\nto: bob\n"
@@ -312,7 +318,7 @@ class Packaging(unittest.TestCase):
 
         full = subprocess.run([exe, "list"], cwd=base, env=env, capture_output=True, timeout=120)
         self.assertEqual((full.returncode, full.stderr), (0, b""))   # control: a reader that stays
-        self.assertGreater(len(full.stdout), 100_000)
+        self.assertGreater(len(full.stdout), io.DEFAULT_BUFFER_SIZE)
         for argv in (["list"], ["list", "--live"], ["inbox", "--to", "bob"], ["status"],
                      ["status", "--json"], ["doctor"], ["latency"], ["--help"], ["--version"]):
             with self.subTest(argv=argv):
