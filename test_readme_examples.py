@@ -84,6 +84,16 @@ def run_blocks(blocks: list[str]) -> subprocess.CompletedProcess[str]:
             f'#!/bin/sh\nexec "{sys.executable}" "{ROOT / "agent_mail.py"}" "$@"\n'
         )
         shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
+        if os.name == "nt":
+            # On a stock Windows a bare `python3` on PATH is the Microsoft Store stub
+            # (%LOCALAPPDATA%/Microsoft/WindowsApps/python3.exe): it exits 9009 with
+            # "Python was not found", which aborts the README blocks under `set -e`.
+            # The README tells readers to run `python3`, so provide a shim that execs
+            # this test's interpreter, exactly as the agent-postbox shim above does.
+            py3 = bindir / "python3"
+            py3.write_text("#!/bin/sh{nl}exec \"{exe}\" \"$@\"{nl}".format(
+                exe=sys.executable, nl=chr(10)))
+            py3.chmod(py3.stat().st_mode | stat.S_IXUSR)
         work = Path(tmp) / "work"
         work.mkdir()
         script = "set -e\n" + "".join(
@@ -181,7 +191,12 @@ class ReadmeExamples(unittest.TestCase):
             env["HOME"] = tmp
 
             def run(*argv: str) -> subprocess.CompletedProcess[str]:
-                return subprocess.run([sys.executable, *argv], cwd=proj, env=env, text=True,
+                cmd = [sys.executable, *argv]
+                if os.name == "nt":
+                    cmd.insert(1, "-X")
+                    cmd.insert(2, "utf8")
+                return subprocess.run(cmd, cwd=proj, env=env, text=True,
+                                      encoding="utf-8" if os.name == "nt" else None,
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
 
             subprocess.run(["git", "init", "-q", str(proj)], check=True, env=env)
@@ -211,8 +226,9 @@ class ReadmeExamples(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_MAIL")}
             env["HOME"] = tmp
             subprocess.run(["git", "init", "-q", str(proj)], check=True, env=env)
-            inst = subprocess.run([sys.executable, str(ROOT / "install.py"), "."], cwd=proj,
-                                  env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            inst = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "install.py"), "."], cwd=proj,
+                                  env=env, text=True, encoding="utf-8", stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT)
             self.assertEqual(inst.returncode, 0, inst.stdout)
             doc = subprocess.run([sys.executable, "tools/agent-postbox/agent_mail.py", "doctor"],
                                  cwd=proj, env=env, text=True, stdout=subprocess.PIPE,
@@ -330,8 +346,8 @@ class FirstReaderPath(unittest.TestCase):
             (proj / ".git").mkdir(parents=True)
             env = {k: v for k, v in os.environ.items() if not k.startswith("AGENT_MAIL")}
             env["HOME"] = tmp
-            ins = subprocess.run([sys.executable, "-I", str(ROOT / "install.py"), str(proj)],
-                                 env=env, text=True, capture_output=True, timeout=120)
+            ins = subprocess.run([sys.executable, "-I", "-X", "utf8", str(ROOT / "install.py"), str(proj)],
+                                 env=env, text=True, encoding="utf-8", capture_output=True, timeout=120)
             self.assertEqual(ins.returncode, 0, ins.stdout + ins.stderr)
             cp = subprocess.run([sys.executable, "tools/agent-postbox/agent_mail.py", "--version"],
                                 cwd=proj, env=env, text=True, capture_output=True, timeout=60)
@@ -389,8 +405,26 @@ class RemovalInstructions(unittest.TestCase):
             env["HOME"] = tmp
 
             def sh(*argv: str) -> subprocess.CompletedProcess[str]:
-                return subprocess.run(list(argv), cwd=proj, env=env, text=True,
+                argv = list(argv)
+                if os.name == "nt" and len(argv) > 1 and argv[0] == sys.executable:
+                    argv.insert(1, "-X")
+                    argv.insert(2, "utf8")
+                return subprocess.run(argv, cwd=proj, env=env, text=True,
+                                      encoding="utf-8" if os.name == "nt" else None,
                                       capture_output=True, timeout=120)
+
+            # The removal block runs a `python3 -I - ...` heredoc inside bash. On a stock
+            # Windows that `python3` is the Store stub (exit 9009), so the heredoc never
+            # strips the hook and settings.json keeps the agent_mail_check.py entry. Put a
+            # python3 shim on PATH inside bash that execs this test's interpreter, so the
+            # block behaves as it does on macOS/Linux.
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            py3 = bindir / "python3"
+            py3.write_text("#!/bin/sh{nl}exec \"{exe}\" \"$@\"{nl}".format(
+                exe=sys.executable, nl=chr(10)))
+            py3.chmod(py3.stat().st_mode | stat.S_IXUSR)
+            env["PATH"] = str(bindir) + os.pathsep + env.get("PATH", "")
 
             ins = sh(sys.executable, "-I", str(ROOT / "install.py"), ".", "--adapter", "claude-code")
             self.assertEqual(ins.returncode, 0, ins.stdout + ins.stderr)
@@ -448,7 +482,7 @@ class WindowsGuide(unittest.TestCase):
 
     def test_installer_next_steps_by_platform(self) -> None:
         with tempfile.TemporaryDirectory(prefix="pbD_ ") as tmp:
-            r = subprocess.run([sys.executable, str(ROOT / "install.py"), tmp],
+            r = subprocess.run([sys.executable, "-X", "utf8", str(ROOT / "install.py"), tmp],
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(r.returncode, 0, r.stderr)
         if os.name == "nt":

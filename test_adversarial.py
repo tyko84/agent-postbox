@@ -90,6 +90,17 @@ def run(box: Path, *argv: str, stdin: str | None = None,
                           timeout=120, cwd=box if box.is_dir() else None)
 
 
+def run_plain(cmd: list[str], **kw) -> subprocess.CompletedProcess[str]:
+    """Like run() but for an arbitrary command (install.py, hooks): on Windows the child's piped
+    stdout is the ANSI code page unless told otherwise, and -I ignores PYTHONUTF8, so ask the
+    child for UTF-8 mode and decode as UTF-8. Without this a lone section sign (0xa7) in the
+    child's output kills the reader thread and leaves stdout None (TypeError at the call site)."""
+    if os.name == "nt":
+        cmd = [cmd[0], "-X", "utf8", *cmd[1:]]
+        kw.setdefault("encoding", "utf-8")
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
 def send(box: Path, *, frm: str = "alice", to: str = "bob", subj: str = "s",
          body: str = "b", kind: str = "NOTICE", extra: tuple[str, ...] = (),
          stdin: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -551,12 +562,30 @@ def windows_installer_probe(root: Path) -> None:
     for name in ("python3.exe", "python.exe"):
         (hostile / name).write_bytes((sysdir / "whoami.exe").read_bytes())   # runs, prints no version
     env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
-    probe = f"import sys; sys.path.insert(0, {str(HERE)!r}); import install; print(install.hook_python_cmd())"
-    cp = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120,
-                        env=env, cwd=hostile)
+    probe = (f"import os, sys, shutil; sys.path.insert(0, {str(HERE)!r}); import install;"
+             f" cmd, diag = install.hook_python_cmd();"
+             f" resolved = shutil.which(cmd, path=os.environ.get('PATH')) if cmd else None;"
+             f" print(repr((cmd, diag, resolved)))")
+    cp = subprocess.run([sys.executable, "-X", "utf8", "-c", probe], capture_output=True,
+                        text=True, encoding="utf-8", timeout=120, env=env, cwd=hostile)
     out = cp.stdout + cp.stderr
+    # hook_python_cmd() returns (command, diagnostics, resolved-path). If the planted
+    # whoami.exe copies were started as the probes, neither python3 nor python would report a
+    # version, so command is None; that is the signal that the planted copies were bypassed.
+    # The resolved path is informational: it names the interpreter found, looked up on PATH
+    # only (explicit path= skips shutil.which's cwd-first insertion, the way
+    # NoDefaultCurrentDirectoryInExePath=1 makes CreateProcess skip the cwd), so it can never
+    # point into the planted directory even when the planted exe was run.
+    # "cannot determine version" in the diagnostics is expected on a stock Windows where
+    # python3 is the Store stub; it is not the planted-exe symptom.
+    import ast
+    try:
+        command, _diag, resolved = ast.literal_eval(cp.stdout.strip())
+    except (ValueError, SyntaxError):
+        command = resolved = None
     check("the planted python3.exe/python.exe is not started as the hook interpreter probe",
-          "cannot determine version" not in out, out[:300])
+          command is not None and resolved is not None
+          and str(hostile).lower() not in str(resolved).lower(), out[:300])
 
 
 def identity_binding(root: Path) -> None:
@@ -920,8 +949,7 @@ def hostile_output(root: Path) -> None:
     inst = str(HERE / "install.py")
 
     def install(proj: Path, *a: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, "-I", inst, str(proj), *a], capture_output=True,
-                              text=True, timeout=120)
+        return run_plain([sys.executable, "-I", inst, str(proj), *a], timeout=120)
 
     ok_p = root / "inst-ok"
     (ok_p / ".git").mkdir(parents=True)
@@ -943,8 +971,7 @@ def hostile_output(root: Path) -> None:
     (lone / "install.py").write_bytes((HERE / "install.py").read_bytes())   # without its payload
     proj = root / "inst-lone-proj"
     (proj / ".git").mkdir(parents=True)
-    r = subprocess.run([sys.executable, "-I", str(lone / "install.py"), str(proj)],
-                       capture_output=True, text=True, timeout=120)
+    r = run_plain([sys.executable, "-I", str(lone / "install.py"), str(proj)], timeout=120)
     check("install.py run without its payload is refused (exit 2), names the missing files, and "
           "copies nothing",
           r.returncode == 2 and "is missing" in r.stderr and "agent_mail.py" in r.stderr

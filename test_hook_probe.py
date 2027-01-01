@@ -22,7 +22,24 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))  # `-I` drops the script dir
 import agent_mail  # noqa: E402
 
-PY = shutil.which("python3") and "python3" or shutil.which("python") and "python" or None
+def _usable(name: str) -> bool:
+    """True only if `name` on PATH actually runs (install.py's hook_python_cmd does the same).
+
+    On a stock Windows `python3` is the Microsoft Store stub under
+    %LOCALAPPDATA%/Microsoft/WindowsApps: shutil.which finds it, but running it exits 9009
+    with "Python was not found". Registering it as the hook interpreter makes every probe
+    fail with exit 9009.
+    """
+    if not shutil.which(name):
+        return False
+    try:
+        r = subprocess.run([name, "-c", "pass"], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+PY = "python3" if _usable("python3") else ("python" if _usable("python") else None)
 REAL_ULID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 REAL_SUBJECT = "REAL-MAILBOX-SECRET-SUBJECT"
 SCRIPT_REL = "tools/agent-postbox/hooks/agent_mail_check.py"

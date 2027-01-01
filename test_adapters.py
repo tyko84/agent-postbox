@@ -55,6 +55,12 @@ INSTALL = HERE / "install.py"
 HOSTS_DOC = HERE / "docs" / "hosts.md"
 TIMEOUT = 120
 
+# On Windows a child run with -I ignores PYTHONUTF8 and writes piped stdout in the ANSI code
+# page; the parent (often UTF-8 mode) decodes it as UTF-8 and a lone non-ASCII byte kills the
+# reader thread, leaving stdout None. Ask the child for UTF-8 mode and decode as UTF-8.
+UTF8 = ["-X", "utf8"] if os.name == "nt" else []
+UTF8_KW = {"encoding": "utf-8"} if os.name == "nt" else {}
+
 # The installer deliberately probes the portable command it will commit.  This
 # test process may itself be newer than the system `python3` (as on macOS), so
 # supply a test-only portable `python3` that invokes the current interpreter.
@@ -324,8 +330,9 @@ class ThirdPartyClosureHook(unittest.TestCase):
 
 def install(project: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     install_env = clean_env(**env)
-    return subprocess.run([sys.executable, "-I", str(INSTALL), str(project), *args],
-                          capture_output=True, text=True, timeout=TIMEOUT, env=install_env)
+    return subprocess.run([sys.executable, "-I", *UTF8, str(INSTALL), str(project), *args],
+                          capture_output=True, text=True, timeout=TIMEOUT, env=install_env,
+                          **UTF8_KW)
 
 
 def tree(root: Path) -> dict[str, bytes]:
@@ -409,8 +416,9 @@ class CodexInstall(unittest.TestCase):
             if old is None:
                 self.skipTest("no Python older than 3.10 here")
             before = tree(self.project)
-            cp = subprocess.run([old, "-I", str(INSTALL), str(self.project), *extra],
-                                capture_output=True, text=True, timeout=TIMEOUT, env=clean_env())
+            cp = subprocess.run([old, "-I", *UTF8, str(INSTALL), str(self.project), *extra],
+                                capture_output=True, text=True, timeout=TIMEOUT, env=clean_env(),
+                                **UTF8_KW)
             self.assertEqual(cp.returncode, 2, cp.stdout + cp.stderr)
             self.assertIn("needs Python 3.10 or newer", cp.stderr)
             self.assertRegex(cp.stderr, r"running 3\.\d+")
@@ -917,9 +925,9 @@ class SettingsWrite(unittest.TestCase):
     def killed(self, adapter: str) -> subprocess.CompletedProcess[str]:
         script = self.root / "killed_write.py"
         script.write_text(KILLED_WRITE % str(INSTALL), encoding="utf-8")
-        return subprocess.run([sys.executable, "-I", str(script), str(self.project),
+        return subprocess.run([sys.executable, "-I", *UTF8, str(script), str(self.project),
                                "--adapter", adapter], capture_output=True, text=True,
-                              timeout=TIMEOUT, env=clean_env())
+                              timeout=TIMEOUT, env=clean_env(), **UTF8_KW)
 
     def test_a_write_killed_midway_leaves_the_users_file_whole(self) -> None:
         for adapter, config in self.files.items():
