@@ -3824,8 +3824,6 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 2
     identity = _pickup_identity(args.to) if args.new else args.to
     aliases = load_aliases()   # before any output: an unreadable file refuses
-    if not v.json:
-        print(f"# mailbox: {box}  ({mailbox_source()})")
     everything, rejects = load_messages()
     for r in rejects:
         print(r, file=sys.stderr)
@@ -3853,6 +3851,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         _print_view_json("list", box, v, filters, len(everything), matched, rows, everything,
                          idx, len(rejects), cut)
     else:
+        print(f"# mailbox: {box}  ({mailbox_source()})")
         _print_omitted(matched, len(rows), v.limit, cut, "rerun without --limit")
         _print_rows(rows, everything, now=v.now)
     if rejects:
@@ -3903,8 +3902,6 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 2
     aliases = load_aliases()   # before any output: an unreadable file refuses
-    if not v.json:
-        print(f"# inbox: {identity}  mailbox: {box}  ({mailbox_source()})")
     everything, rejects = load_messages()
     for r in rejects:
         print(r, file=sys.stderr)
@@ -3926,6 +3923,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         _print_view_json("inbox", box, v, filters, len(everything), matched, rows, everything,
                          idx, len(rejects), cut)
     else:
+        print(f"# inbox: {identity}  mailbox: {box}  ({mailbox_source()})")
         _print_omitted(matched, len(rows), v.limit, cut,
                        f"inbox --to {identity} --type ASK lists them")
         _print_rows(rows, everything, now=v.now)

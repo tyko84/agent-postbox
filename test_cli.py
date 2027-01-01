@@ -3351,6 +3351,9 @@ def test_reader_pickup(root: Path) -> None:
     check("state inside the mailbox and unusable state both fail closed",
           cli("watch", "--timeout", "0", AGENT_MAIL_STATE_DIR=str(box / "state")).returncode == 2
           and cli("watch", "--timeout", "0", AGENT_MAIL_STATE_DIR=str(aliases)).returncode == 2)
+    check("a failed --new read does not emit a partial text view",
+          all((result := cli(command, "--new", AGENT_MAIL_STATE_DIR=str(box / "state"))).returncode == 2
+              and result.stdout == "" for command in ("list", "inbox")))
     check("bad timeout, missing directory and a non-directory are faults",
           cli("watch", "--timeout", "3601").returncode == 2
           and cli("watch", "--timeout", "0", AGENT_MAIL_DIR=str(root / "absent-pickup")).returncode == 2
