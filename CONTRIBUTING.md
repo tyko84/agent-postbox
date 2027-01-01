@@ -203,12 +203,14 @@ Before editing files another agent may also be editing, take a CLAIM (`PROTOCOL.
 5). A lease must carry a zone and may not exceed 168 hours; claim hours, not days:
 
 ```sh
-python agent_mail.py send --type CLAIM --from <you> --to all \
-  --subject "Editing CONTRIBUTING.md" --scope file:CONTRIBUTING.md \
-  --expires 2030-01-01T12:00:00Z --body "Docs edit, about 2 hours."
+printf 'Docs edit, about 2 hours.\n' | python agent_mail.py send --type CLAIM --from <you> \
+  --to <peer> --subject "Editing CONTRIBUTING.md" --scope file:CONTRIBUTING.md \
+  --expires 2030-01-01T12:00:00Z --body-file -
 ```
 
-(Use a future time.) Release or renew it when done: a new CLAIM from the same sender with
+(Use a future time. Address a real reader: `--to all` is filed but no pickup delivers it, and
+an alias such as `team` files one copy per writer. Agents working on this repository share a
+mailbox outside the checkout, never in it: set `AGENT_MAIL_DIR` to it, see docs/join.md.) Release or renew it when done: a new CLAIM from the same sender with
 `--supersedes <claim id>` and no `--scope` frees the scope at once (the old claim stays in
 the record); with the same `--scope` it renews. A CLAIM is advisory, not a permission
 (section 5, "How a claim ends").

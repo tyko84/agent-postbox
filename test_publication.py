@@ -1748,6 +1748,25 @@ class Workflows(unittest.TestCase):
         self.assertIn(f"`{line.group(1)}`", doc.read_text(encoding="utf-8"),
                       "CONTRIBUTING.md's mypy command differs from the one in ci.yml")
 
+    def test_the_pr_template_names_every_script_and_the_mypy_command_ci_runs(self) -> None:
+        # The PR template's Checks list is what an author ticks. It had fallen five scripts and
+        # five mypy files behind ci.yml; a stale list invites a "checked" box over an unrun test.
+        mod = self.runner()
+        root = self.RUNNER.parent.parent
+        tpl = root / ".github" / "pull_request_template.md"
+        if not tpl.is_file():
+            self.skipTest("the PR template is not shipped here (e.g. unpacked sdist)")
+        text = tpl.read_text(encoding="utf-8")
+        named = set(re.findall(r"`python ([^\s/`]+\.py)`", text))
+        want = {t.argv[0] for t in mod.TESTS if "/" not in t.argv[0]} | set(mod.ELSEWHERE)
+        self.assertEqual(sorted(want - named), [], "the PR template omits a test script CI runs")
+        self.assertEqual(sorted(named - want), [], "the PR template names a script CI does not run")
+        line = re.search(r"^\s+- run: (mypy .+)$",
+                         (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), re.M)
+        assert line is not None
+        self.assertIn(f"`{line.group(1)}`", text, "the PR template's mypy command differs from ci.yml's")
+        self.assertIn("`python scripts/ci_run.py --with-once`", text)
+
     def test_tests_ignore_inherited_git_repository_variables(self) -> None:
         # `git rebase --exec`, hooks and `bisect run` export GIT_DIR and friends. A test
         # that inherited them would run its temporary-repository git calls against the real
