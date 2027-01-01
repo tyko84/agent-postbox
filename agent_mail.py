@@ -5152,8 +5152,10 @@ def _run(argv: list[str] | None) -> int:
 
     d = sub.add_parser("doctor", help="read-only mailbox health; never mutates",
                        description="Check the mailbox and print PASS or FAIL. It fails on "
-                                   "a missing mailbox, on quarantined files, and when no "
-                                   "unexpired pickup canary exists (see `canary`).",
+                                   "a missing mailbox, on quarantined files, and when a "
+                                   "pickup canary was filed and has lapsed (see `canary`). "
+                                   "No canary at all is `canary: UNVERIFIED`: a PASS that "
+                                   "says pickup has not been proven.",
                        epilog="exit status: 0 PASS, 2 FAIL.")
     d.add_argument("--probe-hook", action="store_true",
                    help="also run the registered pickup hook once against a synthetic mailbox "

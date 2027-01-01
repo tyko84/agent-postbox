@@ -24,7 +24,7 @@ addresses, personal names, or live mailbox contents in this file.
 | Identity | Reachable | Mechanism | Verified | can | cannot | uid |
 |---|---|---|---|---|---|---|
 | `agent-a` | **no** | Prompt-injection hook: the host runs `tools/agent-postbox/hooks/agent_mail_check.py` so live mail is printed into context before the model sees the prompt; no decision to look. | not observed | `review` | `press` |  |
-| `agent-b` | **no** | Scheduled poll: `python tools/agent-postbox/agent_mail.py list --to agent-b --live` (NOTICE included; `list` without `--live` drops NOTICE). | not observed |  | `press` |  |
+| `agent-b` | **no** | Scheduled poll: `python tools/agent-postbox/agent_mail.py list --to agent-b --live` (`--live` keeps what is still delivered: open ASKs, unexpired CLAIMs, other mail under 7 days old). | not observed |  | `press` |  |
 
 ## Claiming a row
 
