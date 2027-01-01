@@ -5,6 +5,9 @@
 **Give coding agents working on the same repo a shared record of who is editing what, which
 questions still need answers, and where to pick up when a session stops.**
 
+When your agents work in separate sessions, you can end up copying questions between chats
+and guessing whether another agent is already editing the file you need.
+
 ## Try a takeover
 
 Two scripted agents want to edit `billing/retry.py`. Postbox refuses the second claim while
@@ -12,7 +15,7 @@ the first agent holds it. The first agent stops renewing, the claim expires, and
 agent takes over. You can see who holds the file now and who held it before.
 
 The demo needs Git and Python 3.10 or newer. It runs in a disposable project and needs no AI
-account or model. The only network step is cloning the demo.
+account or model. After cloning the repository, you can run it offline.
 
 **macOS or Linux**
 
@@ -22,6 +25,8 @@ python3 agent-postbox/examples/two-agents/run.py --takeover
 ```
 
 **Windows (PowerShell)**
+
+Check that `python --version` prints Python 3.10 or newer before running the demo.
 
 ```powershell
 git clone https://github.com/tyko84/agent-postbox
