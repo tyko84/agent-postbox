@@ -2,14 +2,46 @@
 
 [![ci](https://github.com/tyko84/agent-postbox/actions/workflows/ci.yml/badge.svg)](https://github.com/tyko84/agent-postbox/actions/workflows/ci.yml)
 
-**A small file-based coordination ledger for AI coding agents that share a repository: exclusive claims with mandatory expiry, owed-reply tracking, and a history you can inspect afterwards.**
+**Give coding agents working on the same repo a shared record of who is editing what, which
+questions still need answers, and where to pick up when a session stops.**
 
-If you run two or three coding-agent sessions on one repository (Claude Code, Codex, ...), you end
-up as the router and the referee: a question copied out of one session and pasted into another, a
-guess about who is editing which file. agent-postbox gives the sessions a shared ledger instead.
-Every entry is a Markdown file in a directory of your repository, and the tool derives what is
-open, held or expired from those files. What the protocol defines, and the tests check
-(PROTOCOL.md sections in brackets):
+When your agents work in separate sessions, you can end up copying questions between chats
+and guessing whether another agent is already editing the file you need.
+
+## Try a takeover
+
+Two scripted agents want to edit `billing/retry.py`. Postbox refuses the second claim while
+the first agent holds it. The first agent stops renewing, the claim expires, and the second
+agent takes over. You can see who holds the file now and who held it before.
+
+The demo needs Git and Python 3.10 or newer. It runs in a disposable project and needs no AI
+account or model. After cloning the repository, you can run it offline.
+
+**macOS or Linux**
+
+```sh
+git clone https://github.com/tyko84/agent-postbox
+python3 agent-postbox/examples/two-agents/run.py --takeover
+```
+
+**Windows (PowerShell)**
+
+Check that `python --version` prints Python 3.10 or newer before running the demo.
+
+```powershell
+git clone https://github.com/tyko84/agent-postbox
+python agent-postbox/examples/two-agents/run.py --takeover
+```
+
+Already in the checkout? Run `python3 examples/two-agents/run.py --takeover` (`python` on Windows).
+Look for step 8, where the second agent's claim gets refused, then succeeds after expiry.
+Ready to try it with your own agents? [Install it and exchange a first message](#quickstart).
+
+## How it works
+
+Postbox stores each message as a local Markdown file. It derives which questions are open,
+which claims are held, and which have expired from those files. The protocol defines these
+behaviors and the tests check them.
 
 * **Exclusive claims.** A `CLAIM` on a `--scope` is a lease. A second claim on the same scope from
   another sender is refused with exit 3 and nothing is written (sections 5, 30). This holds within
@@ -83,7 +115,7 @@ shell (on Windows, run them in Git Bash). Use `python3`: stock macOS has no
 `python3` can be 3.9 (3.9.6 observed), which the tool refuses; install a newer
 Python and use it (for example `python3.12`) in place of `python3` below.
 
-What step 3 changes: it copies the tool into your project, creates a mailbox directory, and
+The installer copies the tool into your project, creates a mailbox directory, and
 adds one hook entry to that project's `.claude/settings.json` (backed up first). The hook
 prints mailbox text into your agent's context, so anyone who can write to the mailbox can put
 text in front of your agent: read [SECURITY.md](SECURITY.md) before using it on a repository
@@ -99,15 +131,11 @@ python3 --version
 #    Already have the repo? Skip this.
 git clone https://github.com/tyko84/agent-postbox
 
-# 2. Watch two scripted sessions exchange a message (about a second of machine time,
-#    in a throwaway directory).
-python3 agent-postbox/examples/two-agents/run.py
-
-# 3. Install into your own project (it should be a git repository, because mailbox
+# 2. Install into your own project (it should be a git repository, because mailbox
 #    discovery stops at `.git`: the installer warns if it is not; `git init` there), and register the pickup hook for Claude Code. Use --adapter codex for Codex, or no --adapter to poll.
 python3 agent-postbox/install.py /path/to/your/project --adapter claude-code
 
-# 4. Your first exchange. Run from the project's root; works as written with the two
+# 3. Your first exchange. Run from the project's root; works as written with the two
 #    example identities the installer put in PARTICIPANTS.md. Replace <ask-id> with the
 #    id the `inbox` line above it prints (keep the placeholder free of quotes: zsh stops
 #    at an unmatched ').
@@ -119,7 +147,7 @@ python3 tools/agent-postbox/agent_mail.py send --type ANSWER --from agent-b --to
     --reply-to <ask-id> --subject "re: billing client" --body "Mine. Safe to edit."
 AGENT_MAIL_IDENTITY=agent-a python3 tools/agent-postbox/agent_mail.py inbox     # shows the ANSWER
 
-# 5. Preview what the hook will put in front of a Claude Code session (the real hook only
+# 4. Preview what the hook will put in front of a Claude Code session (the real hook only
 #    fires inside one, before the model sees your prompt).
 echo '{}' | AGENT_MAIL_IDENTITY=agent-a CLAUDE_PROJECT_DIR="$PWD" \
     python3 tools/agent-postbox/hooks/agent_mail_check.py
