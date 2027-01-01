@@ -26,9 +26,15 @@ behaviour).
   aliases, or capabilities; Aliases section present so outer example aliases do
   not fall through), refuse the spec checkout's own mailbox as `send` does, and
   print a read-only invite block (absolute `AGENT_MAIL_DIR`, this interpreter,
-  manual canary / `list --to <id> --live` steps until `join` exists). Legacy
-  parent registries stay in place; adopting never mutates messages or an
-  existing registry. Compatible with existing discovery and §49 lookup order.
+  manual canary / `list --to <id> --live` to see the canary, then the canonical
+  `inbox --to <id> --type ASK,DISPUTE --exit-code --json` poll until `join`
+  exists). On Windows the invite prints PowerShell, cmd.exe, and POSIX/Git Bash
+  forms; PowerShell always single-quotes paths and prefixes `&`. Legacy parent
+  registries stay in place; adopting never mutates messages or an existing
+  registry. Compatible with existing discovery and §49 lookup order.
+  **Compatibility:** a mailbox-local `PARTICIPANTS.md` that already had an empty
+  `## Aliases` heading (no writer rows) now stops alias fall-through where
+  `load_aliases` used to keep scanning outer files.
 - `docs/join.md`: canonical short “Join a mailbox” guide (which `AGENT_MAIL_DIR`,
   identity, `inbox --exit-code`, one poll command, standalone `agent_mail.py`,
   “hook says nothing”, PyPI / broadcast / product-agent warnings). Linked from

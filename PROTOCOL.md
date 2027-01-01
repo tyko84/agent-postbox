@@ -2500,10 +2500,11 @@ a young ASK are not counted; nothing is written. `test_cli.py` pins it.
 
 `load_participants` (identities and capabilities) uses the **first** PARTICIPANTS.md that exists among
 the candidates in this order: the mailbox directory, its parent, the working directory, the tool's own
-directory. `load_aliases` (§27) uses the first file that **declares an Aliases table** (the `## Aliases`
-heading, or an Alias/Writers header row), including one with no writer rows, so a new empty registry from
-`init` (§51) does not fall through to an outer example table. A mailbox-local file that only declares
-capabilities and has **no** Aliases section still falls through to a later candidate; that fall-through is
+directory. `load_aliases` (§27) uses the first file that **declares an Aliases table** (a markdown heading
+line matching `## Aliases`, or an Alias/Writers header row), including one with no writer rows, so a new
+empty registry from `init` (§51) does not fall through to an outer example table. A `### Aliases` heading,
+prose, or a code span does not count. A mailbox-local file that only declares capabilities and has **no**
+Aliases section still falls through to a later candidate; that fall-through is
 deliberate (it must not hide a complete table elsewhere) but it can reach a file that is not this mailbox's:
 a public checkout's own example `team -> agent-a, agent-b` fanned a private mailbox's mail out to two
 names its registry never declared. §41 already says the working-directory and tool-adjacent files are not
@@ -2608,12 +2609,15 @@ temp file, replace); a lost race that finds the file already present treats it a
 Missing or unreadable mailbox: same `NO MAILBOX` / `UNREADABLE MAILBOX` refusal as other read-only
 commands (§9, §38). The block names the absolute mailbox path as `AGENT_MAIL_DIR`, the absolute tool
 path, and the interpreter that is running this process (not a hard-coded `python3`). Arguments are
-quoted for the shell in use; on Windows a native form is printed separately from the POSIX/Git Bash
-form. The block omits mailbox contents. Until a `join` command exists, the registration steps are
-manual: add your Identity row (Reachable **no**), file a self-addressed `canary`, confirm it with
-`list --to <id> --live`, then poll with `list --to <id> --live` (and `--json` when useful) at
-session start and before shared edits (§7, §8). `invite` must not advertise a command the tool does
-not yet provide.
+quoted for the shell in use. On Windows the block prints three forms: PowerShell (paths always
+single-quoted, every command prefixed with `&`), cmd.exe (`set "NAME=value"`), and the POSIX/Git
+Bash form (forward-slash paths, `shlex`-quoted) because agents there often run Git Bash. The block
+omits mailbox contents. Until a `join` command exists, the registration steps are manual: add your
+Identity row (Reachable **no**), file a self-addressed `canary`, confirm it with
+`list --to <id> --live` (chronology / live listing), then at session start and before shared edits
+run the canonical poll from `docs/join.md`:
+`inbox --to <id> --type ASK,DISPUTE --exit-code --json` (§7, §8). `invite` must not advertise a
+command the tool does not yet provide.
 
 **Out of scope here.** Pointer files, `--external`, duplicate-mailbox selection, and `join` /
 `join --confirm` are separate; this section does not claim them.
@@ -2621,5 +2625,7 @@ not yet provide.
 **Invariant a test must pin.** `init` creates a mailbox with an empty mailbox-local registry and
 prints an invite whose paths and interpreter match this process; adopting and re-running leave
 messages and an existing registry byte-identical; `--dir` into the spec checkout's mailbox is
-refused; a new empty registry does not take aliases from an outer file; `invite` writes nothing and
-quotes paths that contain spaces. `test_cli.py` pins it.
+refused; a new empty registry does not take aliases from an outer file; `invite` writes nothing;
+PowerShell always single-quotes `AGENT_MAIL_DIR` (including space-free paths) and prefixes `&`, and
+executing those lines files the canary into that mailbox without minting `docs/agent-mail` under
+cwd. `test_cli.py` pins it.
