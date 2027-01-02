@@ -18,6 +18,16 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
         python: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        # GitHub Free runs at most 5 macOS jobs at once per account. Five macOS cells plus
+        # `reproducible (macos-latest)` asked for 6 per run, and the cells that got no runner
+        # were cancelled with no step run (runner_id 0), failing a required check. macOS keeps
+        # the oldest, the newest and 3.12 (which runs the --with-once scripts): 4 macOS jobs per
+        # run. Linux keeps all five versions. docs/release-process.md lists the required checks.
+        exclude:
+          - os: macos-latest
+            python: "3.11"
+          - os: macos-latest
+            python: "3.13"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
