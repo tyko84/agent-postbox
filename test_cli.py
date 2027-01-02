@@ -1457,6 +1457,8 @@ def test_fuzz(root: Path) -> None:
                                              "--since", "--limit", "--now"], 0),
         "inbox": (["inbox", "--to", "bob"], ["--to", "--type", "--since", "--limit", "--now"], 0),
         "inbox --json": (["inbox", "--to", "bob", "--json"], ["--to", "--limit", "--now"], 0),
+        "watch": (["watch", "--to", "bob", "--type", "NOTICE", "--timeout", "0"], ["--to", "--type"], 0),
+        "digest": (["digest", "--to", "bob"], ["--to", "--type", "--limit", "--ack"], 0),
         "show": (["show", seed_id], ["--now"], 1),
         "show --json": (["show", seed_id, "--json"], ["--now"], 1),
         "verify": (["verify", seed_id], ["--repo"], 1),
@@ -1503,7 +1505,8 @@ def test_fuzz(root: Path) -> None:
             sys.stdin = saved_in
         runs += 1
         code = 0 if rc is None else rc
-        if not isinstance(code, int) or code not in (0, 1, 2, 3):
+        accepted = (0, 1, 2, 3, 10) if argv and argv[0] == "watch" else (0, 1, 2, 3)
+        if not isinstance(code, int) or code not in accepted:
             bad.append(f"{label}: exit status {rc!r}")
             return -1, out.getvalue(), err.getvalue()
         statuses[code] = statuses.get(code, 0) + 1
@@ -1520,6 +1523,7 @@ def test_fuzz(root: Path) -> None:
     try:
         for k in [k for k in os.environ if k.startswith("AGENT_MAIL")]:
             del os.environ[k]
+        os.environ["AGENT_MAIL_STATE_DIR"] = str(root / "fuzz-state")
         os.chdir(root)
         n = 0
         for name, (base, flags, positionals) in slots.items():
@@ -3275,6 +3279,139 @@ def test_init_invite(root: Path) -> None:
         print("  SKIP  PowerShell invite execution (not Windows; quoting unit-tested above)")
 
 
+def test_reader_pickup(root: Path) -> None:
+    """Real CLI coverage for reader-local state, digest and watch."""
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+
+    import agent_mail
+
+    print("\nreader-local acknowledgment, digest and watch:")
+    box = root / "reader-pickup"
+    box.mkdir()
+    state = root / "pickup-state"
+    env = BASE_ENV | {"AGENT_MAIL_DIR": str(box), "AGENT_MAIL_IDENTITY": "bob",
+                      "AGENT_MAIL_STATE_DIR": str(state)}
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    def cli(*args: str, **overrides: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-X", "utf8", TOOL, *args], env=env | overrides,
+                              capture_output=True, encoding="utf-8", timeout=STEP_TIMEOUT)
+
+    def ids(result: subprocess.CompletedProcess[str]) -> list[str]:
+        return [row["id"] for row in doc(result).get("messages", [])]
+
+    ask = hand(box, "D2", "ASK", "alice", "bob", now, "retry § question", "private-body-token")
+    mine = hand(box, "D3", "NOTICE", "bob", "bob", now, "self canary")
+    answer = hand(box, "D4", "ANSWER", "alice", "bob", now, "réponse", reply_to=P + "D0")
+    baseline = snapshot(box)
+    first = cli("digest", "--new", "--json")
+    check("digest contains the backlog and escapes Unicode without printing bodies or creating state",
+          first.returncode == 0 and ids(first) == [ask, mine, answer] and first.stdout.isascii()
+          and doc(first)["messages"][0]["subject"] == "retry § question"
+          and doc(first)["schema"] == "agent-postbox-digest-v1"
+          and "private-body-token" not in first.stdout and not state.exists())
+    text = cli("digest", "--limit", "1")
+    check("text digest is ASCII-safe and counts omitted owed work",
+          text.returncode == 0 and text.stdout.isascii() and answer in text.stdout
+          and "1 of them owe a reply" in text.stdout and "private-body-token" not in text.stdout)
+    bad = cli("digest", "--ack", ask, "--ack", P + "ZZ")
+    check("ack validates every ID before writing",
+          bad.returncode == 2 and not state.exists() and snapshot(box) == baseline)
+    check("a matching answer triggers watch immediately without output",
+          (watched := cli("watch", "--type", "ANSWER", "--timeout", "0")).returncode == 10
+          and watched.stdout == "" and not state.exists())
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        results = list(pool.map(lambda mid: cli("digest", "--ack", mid), [ask, answer, ask]))
+    check("concurrent disjoint acks and a duplicate all succeed without mutating the mailbox",
+          all(result.returncode == 0 for result in results) and snapshot(box) == baseline
+          and ids(cli("digest", "--new", "--json")) == [mine])
+    check("an acknowledged, unanswered ASK remains in ordinary views and the owed exit status",
+          ask in ids(cli("digest", "--json")) and ask in ids(cli("inbox", "--json"))
+          and (owed := cli("inbox", "--new", "--exit-code", "--json")).returncode == 10
+          and ids(owed) == [mine])
+    check("watch ignores self-mail even when it is unacknowledged",
+          cli("watch", "--timeout", "0").returncode == 0)
+    default_root = root / ("local-" + "a" * max(1, 158 - len(str(root)) - 7))
+    state_env = "LOCALAPPDATA" if os.name == "nt" else "XDG_STATE_HOME"
+    default_env = {"AGENT_MAIL_STATE_DIR": "", state_env: str(default_root)}
+    default_state = default_root / "agent-mail"
+    if os.name == "nt":
+        default_state /= "state"
+    default_rows = cli("digest", "--new", "--json", **default_env)
+    no_write = not default_root.exists()
+    default_ack = cli("digest", "--ack", ask, **default_env)
+    markers = list(default_state.glob("*/" + ask))
+    check("default per-user state works under a deep directory, and reads do not create it",
+          no_write and ask in ids(default_rows) and default_ack.returncode == 0
+          and len(markers) == 1 and markers[0].read_bytes() == b""
+          and ask not in ids(cli("digest", "--new", "--json", **default_env)),
+          default_ack.stderr)
+
+    late = hand(box, "D1", "NOTICE", "alice", "bob", now, "late same-second filing")
+    check("a lower ID filed after acknowledgment survives type filtering and the row limit",
+          ids(cli("list", "--new", "--type", "NOTICE", "--limit", "1", "--json")) == [mine]
+          and ids(cli("list", "--new", "--type", "NOTICE", "--json")) == [late, mine]
+          and ids(cli("digest", "--new", "--type", "NOTICE", "--json")) == [late, mine])
+    other = root / "reader-pickup-other"
+    other.mkdir()
+    hand(other, "D2", "ASK", "alice", "bob", now, "same ID in another mailbox")
+    check("one state root keeps mailboxes and reader names separate",
+          ids(cli("digest", "--new", "--json", AGENT_MAIL_DIR=str(other))) == [ask]
+          and cli("digest", "--ack", ask, "--to", "alice").returncode == 2)
+    aliases = box / "PARTICIPANTS.md"
+    aliases.write_text("## Aliases\n\n| Alias | Writers |\n|---|---|\n| team | bob, alice |\n",
+                       encoding="utf-8")
+    check("a reader alias has its own acknowledgment namespace",
+          ids(cli("digest", "--to", "team", "--type", "ASK", "--new", "--json")) == [ask])
+    check("state inside the mailbox and unusable state both fail closed",
+          cli("watch", "--timeout", "0", AGENT_MAIL_STATE_DIR=str(box / "state")).returncode == 2
+          and cli("watch", "--timeout", "0", AGENT_MAIL_STATE_DIR=str(aliases)).returncode == 2)
+    check("a failed --new read does not emit a partial text view",
+          all((result := cli(command, "--new", AGENT_MAIL_STATE_DIR=str(box / "state"))).returncode == 2
+              and result.stdout == "" for command in ("list", "inbox")))
+    check("bad timeout, missing directory and a non-directory are faults",
+          cli("watch", "--timeout", "3601").returncode == 2
+          and cli("watch", "--timeout", "0", AGENT_MAIL_DIR=str(root / "absent-pickup")).returncode == 2
+          and cli("watch", "--timeout", "0", AGENT_MAIL_DIR=str(aliases)).returncode == 2)
+    corrupt = box / "broken.md"
+    corrupt.write_text("not a message", encoding="utf-8")
+    rejected = cli("watch", "--type", "ANSWER", "--timeout", "1")
+    check("quarantine warns once and leaves watch usable",
+          rejected.returncode == 0 and rejected.stderr.count("quarantined mail skipped") == 1
+          and cli("watch", "--type", "NOTICE", "--timeout", "0").returncode == 10)
+
+    scandir = os.scandir
+
+    def deny_mailbox(directory: str | Path) -> Any:
+        if Path(directory) == box:
+            raise PermissionError("synthetic directory-listing fault")
+        return scandir(directory)
+
+    with patch.dict(os.environ, env, clear=True), patch.object(agent_mail.os, "scandir", side_effect=deny_mailbox):
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            denied = agent_mail.main(["watch", "--timeout", "0"])
+    check("watch distinguishes a directory-listing failure from a quarantined message",
+          denied == 2 and "cannot list mailbox" in stderr.getvalue())
+
+    with_reject = cli("digest", "--type", "NOTICE", "--new", "--json")
+    ack_late = cli("digest", "--ack", late)
+    check("quarantine never blocks the watch, digest and ack loop for admitted mail",
+          with_reject.returncode == 0 and late in ids(with_reject) and doc(with_reject)["quarantined"] == 1
+          and with_reject.stderr.count("quarantined mail skipped") == 1
+          and ack_late.returncode == 0 and ack_late.stderr.count("quarantined mail skipped") == 1
+          and cli("watch", "--timeout", "0").returncode == 0 and corrupt.is_file())
+
+    # Inject the arrival only when watch has made its first full scan, avoiding an OS scheduling race.
+    def arrive(_seconds: float) -> None:
+        hand(box, "D5", "ANSWER", "carol", "bob", now, "arrived during watch")
+
+    with patch.dict(os.environ, env, clear=True), patch.object(agent_mail.time, "sleep", side_effect=arrive) as sleep:
+        with contextlib.redirect_stderr(io.StringIO()):
+            status = agent_mail.main(["watch", "--type", "ANSWER", "--timeout", "1"])
+    check("watch wakes on an arrival after its initial scan", status == 10 and sleep.call_count == 1)
+
+
 def main() -> int:
     if os.name == "nt":   # the harness prints labels with non-cp1252 characters
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -3290,6 +3427,7 @@ def main() -> int:
         test_limit_owed(root)
         test_exit_code(root)
         test_inbox_shows_owed_superseded(root)
+        test_reader_pickup(root)
         test_name_order(root)
         test_views(root)
         test_results(root)

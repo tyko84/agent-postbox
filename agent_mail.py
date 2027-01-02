@@ -640,11 +640,14 @@ def _admit_message(path: Path, meta: dict[str, str], body: str,
 
 def load_messages() -> tuple[list[Message], list[str]]:
     """Read mailbox, sort by fail-closed id key, collect loud REJECT reasons."""
+    return _load_mailbox(mail_dir(), strict_listing=False)
+
+
+def _load_mailbox(box: Path, *, strict_listing: bool) -> tuple[list[Message], list[str]]:
     out: list[Message] = []
     rejects: list[str] = []
-    box = mail_dir()
     seen_ids: dict[str, str] = {}
-    if not box.is_dir():
+    if not strict_listing and not box.is_dir():
         return out, rejects
     # `Path.glob` swallows a listing error and yields nothing, so a mailbox that turned
     # unreadable after the gate (a mode change, an ACL or a network filesystem that
@@ -653,6 +656,8 @@ def load_messages() -> tuple[list[Message], list[str]]:
         with os.scandir(box) as it:
             names = sorted(e.name for e in it if e.name.endswith(".md"))
     except OSError as e:
+        if strict_listing:
+            raise
         rejects.append(f"REJECT {_shown(box.name or str(box))}: mailbox cannot be listed ({e.strerror or e})"
                        " (CANNOT_VERIFY; an unlistable mailbox is not an empty one)")
         return out, rejects
@@ -3663,6 +3668,154 @@ def _print_rows(rows: list[Message], everything: list[Message],
         print(f"    {m.id}")
 
 
+class PickupError(Exception):
+    """A pickup request could not reliably inspect or acknowledge mail."""
+
+
+def _pickup_identity(to: str) -> str:
+    identity = (to or os.environ.get("AGENT_MAIL_IDENTITY") or "").strip().lower()
+    if not identity:
+        raise PickupError("use --to <identity> or set AGENT_MAIL_IDENTITY")
+    if len(identity) > MAX_IDENT_CHARS or not _IDENT_RE.fullmatch(identity) or ".." in identity:
+        raise PickupError("invalid pickup identity")
+    return identity
+
+
+def _reader_state_dir(box: Path, identity: str) -> Path:
+    try:
+        override = os.environ.get("AGENT_MAIL_STATE_DIR")
+        if override:
+            root = Path(override).expanduser()
+        elif os.name == "nt":
+            local = os.environ.get("LOCALAPPDATA")
+            root = (Path(local) if local else Path.home() / "AppData" / "Local") / "agent-mail" / "state"
+        else:
+            xdg = Path(os.environ.get("XDG_STATE_HOME", ""))
+            root = (xdg if xdg.is_absolute() else Path.home() / ".local" / "state") / "agent-mail"
+        box, root = box.resolve(), root.resolve()
+        key = hashlib.sha256(os.fsencode(os.path.normcase(str(box))) + b"\0" + identity.encode("ascii"))
+        # Leave room for the marker ID on Windows paths with a deep state root.
+        namespace = root / key.hexdigest()[:32]
+        state = namespace.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PickupError(f"cannot resolve reader state: {exc}") from exc
+    if root.is_relative_to(box) or state.is_relative_to(box) or state != namespace:
+        raise PickupError("reader state must resolve inside its state root and outside the mailbox")
+    return state
+
+
+def _unacknowledged(state: Path, rows: list[Message]) -> list[Message]:
+    try:
+        with os.scandir(state) as entries:
+            acknowledged = {item.name for item in entries if item.is_file(follow_symlinks=False)}
+    except FileNotFoundError:
+        return rows
+    except OSError as exc:
+        raise PickupError(f"cannot read reader state: {exc}") from exc
+    return [m for m in rows if m.id.upper() not in acknowledged]
+
+
+def _acknowledge(state: Path, ids: list[str], addressed: list[Message]) -> None:
+    eligible = {m.id.upper() for m in addressed}
+    requested = {value.strip().upper() for value in ids}
+    if not requested <= eligible:
+        raise PickupError("--ack requires existing message IDs addressed to the selected reader")
+    try:
+        state.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for msg_id in sorted(requested):
+            marker = state / msg_id
+            try:
+                marker.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                if not stat.S_ISREG(marker.lstat().st_mode):
+                    raise
+    except OSError as exc:
+        raise PickupError(f"cannot acknowledge mail in reader state: {exc}") from exc
+
+
+def _pickup_mail(box: Path) -> tuple[list[Message], list[str]]:
+    try:
+        return _load_mailbox(box, strict_listing=True)
+    except OSError as exc:
+        raise PickupError(f"cannot list mailbox: {exc}") from exc
+
+
+def _addressed_mail(everything: list[Message], identity: str) -> list[Message]:
+    aliases = load_aliases()
+    return [m for m in everything if match_identity(m.to, identity, aliases=aliases)]
+
+
+_PICKUP_QUARANTINE_WARNING = "warning: quarantined mail skipped; run doctor for details"
+
+
+def cmd_watch(args: argparse.Namespace) -> int:
+    identity = _pickup_identity(args.to)
+    types, error = _arg_set("--type", args.type, TYPES, upper=True)
+    if error:
+        raise PickupError(error)
+    if not 0 <= args.timeout <= 3600:
+        raise PickupError("--timeout must be a whole number from 0 to 3600")
+    box = mail_dir()
+    state = _reader_state_dir(box, identity)
+    deadline = time.monotonic() + args.timeout
+    warned = False
+    while True:
+        everything, rejects = _pickup_mail(box)
+        if rejects and not warned:
+            print(_PICKUP_QUARANTINE_WARNING, file=sys.stderr)
+            warned = True
+        idx, now = _Index(everything), dt.datetime.now(dt.timezone.utc)
+        rows = _unacknowledged(state, _addressed_mail(everything, identity))
+        if any(m.sender != identity and (types is None or m.type in types)
+               and live(m, everything, now=now, _idx=idx) for m in rows):
+            return 10
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return 0
+        time.sleep(min(1, remaining))
+
+
+DIGEST_SCHEMA = "agent-postbox-digest-v1"
+_DIGEST_FIELDS = ("id", "type", "from", "subject", "reply_to", "owes_reply")
+
+
+def cmd_digest(args: argparse.Namespace) -> int:
+    identity = _pickup_identity(args.to)
+    if args.ack and (args.new or args.type is not None or args.limit is not None or args.json):
+        raise PickupError("--ack cannot be combined with --new, --type, --limit, or --json")
+    v, error = _view_args(args)
+    if error:
+        raise PickupError(error)
+    box = mail_dir()
+    everything, rejects = _pickup_mail(box)
+    rows = _addressed_mail(everything, identity)
+    if rejects:
+        print(_PICKUP_QUARANTINE_WARNING, file=sys.stderr)
+    if args.ack:
+        _acknowledge(_reader_state_dir(box, identity), args.ack, rows)
+        return 0
+    idx = _Index(everything)
+    rows = [m for m in rows if live(m, everything, now=v.now, _idx=idx)]
+    rows = _view_filter(rows, everything, idx, v)
+    if args.new:
+        rows = _unacknowledged(_reader_state_dir(box, identity), rows)
+    limit = 20 if v.limit is None else v.limit
+    shown = _newest(rows, limit)
+    cut = _owed_cut(rows, len(shown), everything, idx)
+    messages = [{key: row[key] for key in _DIGEST_FIELDS}
+                for row in (_row_json(m, everything, idx, v.now) for m in shown)]
+    if args.json:
+        print(json.dumps({"schema": DIGEST_SCHEMA, "matched": len(rows), "returned": len(shown),
+                          "truncated": len(rows) - len(shown), "owed_truncated": cut,
+                          "quarantined": len(rejects), "messages": messages}, ensure_ascii=True))
+    else:
+        print(f"# digest: {identity}, {len(shown)} of {len(rows)} matching message(s)")
+        _print_omitted(len(rows), len(shown), limit, cut)
+        for message in messages:
+            print(json.dumps(message, ensure_ascii=True))
+    return 0
+
+
 def cmd_list(args: argparse.Namespace) -> int:
     box = mail_dir()
     if not _readable_mailbox(box):
@@ -3671,34 +3824,36 @@ def cmd_list(args: argparse.Namespace) -> int:
     if err:
         print(err, file=sys.stderr)
         return 2
+    identity = _pickup_identity(args.to) if args.new else args.to
     aliases = load_aliases()   # before any output: an unreadable file refuses
-    if not v.json:
-        print(f"# mailbox: {box}  ({mailbox_source()})")
     everything, rejects = load_messages()
     for r in rejects:
         print(r, file=sys.stderr)
     _quarantine_hint(rejects)
     rows = everything
     idx = _Index(everything)
-    if args.to:
-        rows = [m for m in rows if match_identity(m.to, args.to, aliases=aliases)]
+    if identity:
+        rows = [m for m in rows if match_identity(m.to, identity, aliases=aliases)]
     if args.sender:
         rows = [m for m in rows if match_identity(m.sender, args.sender, aliases=aliases)]
     if args.live:
         rows = [m for m in rows if live(m, everything, now=v.now, _idx=idx)]
     rows = _view_filter(rows, everything, idx, v)
+    if args.new:
+        rows = _unacknowledged(_reader_state_dir(box, identity), rows)
     matched = len(rows)
     full = rows
     rows = _newest(rows, v.limit)
     cut = _owed_cut(full, len(rows), everything, idx)
     if v.json:
-        filters = {"to": args.to.strip().lower() or None,
+        filters = {"to": identity.strip().lower() or None,
                    "from": args.sender.strip().lower() or None, "live": bool(args.live),
                    "type": v.types, "status": v.statuses, "scope": v.scope,
                    "since": v.since_text}
         _print_view_json("list", box, v, filters, len(everything), matched, rows, everything,
                          idx, len(rejects), cut)
     else:
+        print(f"# mailbox: {box}  ({mailbox_source()})")
         _print_omitted(matched, len(rows), v.limit, cut, "rerun without --limit")
         _print_rows(rows, everything, now=v.now)
     if rejects:
@@ -3749,8 +3904,6 @@ def cmd_inbox(args: argparse.Namespace) -> int:
                   file=sys.stderr)
             return 2
     aliases = load_aliases()   # before any output: an unreadable file refuses
-    if not v.json:
-        print(f"# inbox: {identity}  mailbox: {box}  ({mailbox_source()})")
     everything, rejects = load_messages()
     for r in rejects:
         print(r, file=sys.stderr)
@@ -3759,6 +3912,8 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     rows = [m for m in everything
             if actionable(m, everything, identity, now=v.now, aliases=aliases, _idx=idx)]
     rows = _view_filter(rows, everything, idx, v)
+    if args.new:
+        rows = _unacknowledged(_reader_state_dir(box, _pickup_identity(identity)), rows)
     matched = len(rows)
     full = rows
     rows = _newest(rows, v.limit)
@@ -3770,6 +3925,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         _print_view_json("inbox", box, v, filters, len(everything), matched, rows, everything,
                          idx, len(rejects), cut)
     else:
+        print(f"# inbox: {identity}  mailbox: {box}  ({mailbox_source()})")
         _print_omitted(matched, len(rows), v.limit, cut,
                        f"inbox --to {identity} --type ASK lists them")
         _print_rows(rows, everything, now=v.now)
@@ -5232,11 +5388,15 @@ class _Parser(argparse.ArgumentParser):
 
 
 def _refuse_list_values(ap: argparse.ArgumentParser, args: argparse.Namespace) -> None:
-    """No option here takes a list. Python 3.10's argparse turns the value `--`
+    """Except for repeatable ack, CLI values are scalars. Python 3.10's argparse turns the value `--`
     (as in `--type=--`) into an empty list, which the commands would then treat as
     text and fail on with a traceback; later versions keep it a string. Refuse it
     the same way everywhere (PROTOCOL.md section 38: no traceback from an argument)."""
     for name, value in sorted(vars(args).items()):
+        if name == "ack" and isinstance(value, list) and value and all(
+            isinstance(item, str) and item != "--" for item in value
+        ):
+            continue  # digest --ack is deliberately repeatable
         if isinstance(value, list):
             ap.error(f"--{name.replace('_', '-')}: a bare '--' is not accepted as a value")
 
@@ -5251,6 +5411,9 @@ def main(argv: list[str] | None = None) -> int:
         except _ReaderGone:
             rc = EXIT_READER_GONE
         except ParticipantsUnreadable as exc:   # one line, never a traceback (section 38)
+            print(f"refusing: {exc}", file=sys.stderr)
+            rc = 2
+        except PickupError as exc:
             print(f"refusing: {exc}", file=sys.stderr)
             rc = 2
         except WorkingDirectoryGone as exc:     # likewise: one line, exit 2, nothing written
@@ -5275,6 +5438,7 @@ environment:
   AGENT_MAIL_IDENTITY   who you are. Used by `inbox` when --to is omitted, and
                         by the pickup adapter. There is no default
   AGENT_MAIL_IDEM_WAIT  default for `send --key-wait`, in seconds (0 to 60)
+  AGENT_MAIL_STATE_DIR  local state root for watch and acknowledgments
   AGENT_MAIL_PROJECT    where the search for docs/agent-mail starts, instead
                         of the working directory
 
@@ -5285,6 +5449,7 @@ exit status:
   2         refused or unhealthy: bad arguments or input, no mailbox,
             quarantined files present (list, inbox, latency), doctor FAIL
   3         contended, nothing written, safe to retry (send --scope, --key)
+  10        incoming mail (watch), or an owed reply (inbox --exit-code)
   130, 143  interrupted by SIGINT, SIGTERM (send, ask, canary)
   141       the reader of stdout went away (the read-only commands)
 
@@ -5468,6 +5633,7 @@ def _run(argv: list[str] | None) -> int:
                         help="only what is still delivered: open ASKs, unexpired CLAIMs, "
                              f"other mail younger than {FRESH_DAYS} days")
     _add_view_args(list_p, to_inbox=False)
+    list_p.add_argument("--new", action="store_true", help="exclude explicitly acknowledged mail")
     list_p.set_defaults(func=cmd_list)
 
     ib = sub.add_parser(
@@ -5484,7 +5650,30 @@ def _run(argv: list[str] | None) -> int:
                          "2 when that cannot be known: no identity, mailbox missing or "
                          "unreadable, or a file quarantined (output is unchanged)")
     _add_view_args(ib, to_inbox=True)
+    ib.add_argument("--new", action="store_true", help="exclude explicitly acknowledged mail")
     ib.set_defaults(func=cmd_inbox)
+
+    watch = sub.add_parser("watch", help="wait for live unacknowledged mail from another sender",
+                           description="Check the backlog first, then poll until new live mail "
+                                       "arrives or the timeout expires.",
+                           epilog="Exit 10 for mail, 0 on timeout, 2 on a fault. Quarantine warns and continues.")
+    watch.add_argument("--to", default="", metavar="IDENTITY", help="default: $AGENT_MAIL_IDENTITY")
+    watch.add_argument("--type", metavar="TYPE[,TYPE]", help="only these message types")
+    watch.add_argument("--timeout", type=int, default=30, metavar="SECONDS",
+                       help="wait from 0 to 3600 seconds (default 30; 0 checks once)")
+    watch.set_defaults(func=cmd_watch)
+
+    digest = sub.add_parser("digest", help="show compact live mail or acknowledge specific IDs",
+                            description="Print live mail metadata without bodies, or explicitly "
+                                        "acknowledge IDs in the reader's local state.")
+    digest.add_argument("--to", default="", metavar="IDENTITY", help="default: $AGENT_MAIL_IDENTITY")
+    digest.add_argument("--type", metavar="TYPE[,TYPE]", help="only these message types")
+    digest.add_argument("--limit", metavar="N", help="maximum rows (default 20)")
+    digest.add_argument("--json", action="store_true", help="one ASCII-safe JSON document, no body text")
+    digest.add_argument("--new", action="store_true", help="exclude explicitly acknowledged mail")
+    digest.add_argument("--ack", action="append", metavar="ID",
+                        help="acknowledge this ID in local state; repeat for multiple IDs")
+    digest.set_defaults(func=cmd_digest)
 
     sh = sub.add_parser(
         "show", help="print one message: its headers and body",

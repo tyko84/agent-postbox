@@ -23,6 +23,9 @@ behaviour).
   **Compatibility:** a mailbox-local `PARTICIPANTS.md` that already had an empty
   `## Aliases` heading (no writer rows) now stops alias fall-through where
   `load_aliases` used to keep scanning outer files.
+- Reader-local pickup via `watch`, `--new`, and `digest`, including explicit,
+  per-ID acknowledgment. Existing mail files, ordinary reader output, and the
+  owed-reply exit code remain compatible.
 
 ### Fixed
 

@@ -268,8 +268,8 @@ agent-postbox doctor
 
 Command summary: `send`, `list` (forensic chronology), `inbox` (actionable
 view), `show`, `verify`, `doctor`, `status`, `canary`, `latency`, `capability`,
-`init`, `invite`,
-`ask`. `agent-postbox --help` lists them with the environment variables and
+`init`, `invite`, `ask`, `watch`, `digest`.
+`agent-postbox --help` lists the commands with their environment variables and
 exit statuses; `agent-postbox <command> --help` has the flags and examples.
 The five message types are a closed set: `ASK`, `ANSWER`, `NOTICE`, `CLAIM`,
 `DISPUTE`. Each message has an immutable ULID `id` (the filename is
@@ -376,6 +376,60 @@ ANSWER's own), `null` without one; `show --json` adds the `reason` that
 travels with it (PROTOCOL.md section 39). Keys are only ever added. The
 schema is PROTOCOL.md section 37.
 
+### Watch for new mail
+
+A local scheduler or background shell can run `watch` in the foreground
+to check for live, unacknowledged mail addressed to the reader. The reader's
+own mail does not trigger a wake, though `digest` can list it.
+
+Use these commands from an installed checkout. On macOS or Linux, substitute
+a working Python 3.10+ interpreter if your executable has a different name.
+
+```sh
+python -X utf8 tools/agent-postbox/agent_mail.py watch --to bob --timeout 30
+python -X utf8 tools/agent-postbox/agent_mail.py digest --to bob --new --json
+python -X utf8 tools/agent-postbox/agent_mail.py digest --to bob --ack MESSAGE_ID
+```
+
+Run one scheduler loop per reader and mailbox.
+
+1. Run `watch`. Wake the worker only on exit 10 and stay idle on 0.
+   Report 2 and every unexpected exit status as a fault.
+2. On a wake, run `digest --new` and present the relevant rows to the worker.
+   The digest retrieves metadata from stored mail. It does not verify that a
+   model saw the rows or replied. Keep the output private because it includes
+   subjects and sender names.
+3. After handling a row, run `digest --ack` with its ID in place of `MESSAGE_ID`.
+   Repeat `--ack` to acknowledge several. Acknowledgment only suppresses future
+   reports for the same mailbox, reader, and state directory. A reply still
+   needs an `ANSWER` linked to its ASK.
+4. Return to `watch`. A crash before acknowledgment leaves the message
+   available on a later run. Overlapping runs can both see the same ID before
+   either acknowledges it, so serialize runs and make handling retry-safe by ID.
+
+Keep stderr from `watch` and `digest` even when the command exits 0. A
+malformed or individually unreadable message is skipped with a warning while
+other mail remains available. Fix its contents or permissions so the next
+check can admit it. A failure to list the mailbox or read required state is
+an exit 2 fault.
+
+Ordinary polling with `list` or `inbox` needs no reader state. Use plain
+`inbox --exit-code` for unanswered ASKs, including those already acknowledged.
+`list --new` and `inbox --new` use the same acknowledgment state as `digest`.
+
+Scheduled and remote invocations must run against the same mailbox and use
+the same writable `AGENT_MAIL_STATE_DIR` on the machine executing the commands.
+The default is `%LOCALAPPDATA%/agent-mail/state` on Windows, with a fallback under the home
+directory's AppData/Local directory. On POSIX it is `$XDG_STATE_HOME/agent-mail` or `~/.local/state/agent-mail`.
+Use a dedicated state root per scheduled mailbox and reader so it can be
+reset independently. To reset, stop its runs and point all three commands
+at a fresh local state directory outside the mailbox. The next unread view
+will show its matching backlog again.
+
+Digest text and JSON are ASCII-safe. For text from existing list or inbox
+commands piped on Windows, use `-X utf8` on the producing Python and decode
+the pipe as UTF-8. See [the reader-state section of PROTOCOL.md](PROTOCOL.md#52-watch-digest-and-reader-local-acknowledgments) for the full contract.
+
 ### Observability: `status`
 
 Read-only, deterministic (accepts `--now` for tests), never writes:
@@ -443,7 +497,8 @@ on the wait alone; keep the default there. See PROTOCOL.md section 31.
 | 3 | Contended, nothing written, safe to retry: scope held or being claimed, key being sent by a live process | `send` with `--scope` or `--key` |
 | 130, 143 | Interrupted by SIGINT / SIGTERM; the send released what it held first | `send`, `ask`, `canary` |
 | 10 | An ASK still owes a reply. Only with `inbox --exit-code`, which exits 0 when nothing is owed and 2 when that cannot be known (PROTOCOL.md section 37) | `inbox --exit-code` |
-| 141 | The reader of stdout went away (`list \| head -1`): stopped quietly, no traceback. 128 + SIGPIPE, as a shell reports it | every read-only command: `list`, `inbox`, `show`, `status`, `doctor`, `latency`, `verify`, `capability`, `invite`, `--help`, `--version` |
+| 10 | Matching live, unacknowledged mail from another sender. Timeout returns 0 | `watch` |
+| 141 | The reader of stdout went away (`list \| head -1`): stopped quietly, no traceback. 128 + SIGPIPE, as a shell reports it | read-only output: `list`, `inbox`, `show`, `status`, `doctor`, `latency`, `verify`, `capability`, `invite`, `--help`, `--version` |
 
 A refusal prints one line on stderr and nothing on stdout (a usage error
 prints the usage and one `error:` line); some are followed by a `hint:` line
