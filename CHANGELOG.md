@@ -34,6 +34,14 @@ behaviour).
   kill indefinitely, and a non-cp1252 character in a test's output killed the reporting thread on
   Windows. `test_publication.py` keeps the timeout at least two minutes under every job limit.
 
+- Windows: the interpreter in the commands the pickup hook prints (`Full text of one:`, `Reply:`)
+  and in `doctor`'s suggested allow rules is no longer the Microsoft Store stub. On a stock
+  install `python3.exe` resolves to an App Execution Alias that opens the Store and exits, so
+  every printed command failed. `python_cmd()` now skips a name that resolves into a
+  `WindowsApps` folder and falls back to `python`, then to this interpreter's path (quoted when
+  it contains a space). No subprocess is started: the hook calls it on every prompt. Linux and
+  macOS print `python3` as before.
+
 ### Changed
 
 - CI: the `selftest` macOS cells run Python 3.10, 3.12 and 3.14 (Linux keeps 3.10 to 3.14).

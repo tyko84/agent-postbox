@@ -81,6 +81,7 @@ import shutil  # noqa: E402
 import signal  # noqa: E402
 import tempfile  # noqa: E402
 import time  # noqa: E402
+import ntpath  # noqa: E402
 import unicodedata  # noqa: E402
 from pathlib import Path  # noqa: E402
 from typing import Any, NamedTuple, NoReturn  # noqa: E402
@@ -280,17 +281,32 @@ def mailbox_source() -> str:
     return "AGENT_MAIL_DIR" if os.environ.get("AGENT_MAIL_DIR") else "walk-up default"
 
 
+def _is_windows_app_alias(found: str) -> bool:
+    """A Windows App Execution Alias (`%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python3.exe`).
+
+    Stock Windows puts `python3.exe` and `python.exe` stubs there that open the Microsoft
+    Store and exit 49 ("Python was not found"), and `shutil.which` finds them like any
+    program. A Store-installed Python's aliases live there too; skipping those costs only
+    the short name, since the fallback below is this interpreter, which runs.
+    """
+    return ntpath.basename(ntpath.dirname(found)).lower() == "windowsapps"
+
+
 def python_cmd() -> str:
     """How to invoke Python in commands we print for an agent to run.
 
     Prefer `python3`, then `python` (many macOS / Linux hosts have no bare
     `python`), falling back to this interpreter's absolute path, so a printed
-    command is one that actually runs here.
+    command is one that actually runs here. On Windows a name that resolves to an
+    App Execution Alias is skipped: it is the Store stub on a stock install. No
+    subprocess: the pickup hook calls this on every prompt (install.py probes instead).
     """
     for name in ("python3", "python"):
-        if shutil.which(name):
+        found = shutil.which(name)
+        if found and not (sys.platform == "win32" and _is_windows_app_alias(found)):
             return name
-    return sys.executable
+    exe = sys.executable
+    return f'"{exe}"' if re.search(r"\s", exe) else exe
 
 
 def is_tool_checkout(root: Path) -> bool:
