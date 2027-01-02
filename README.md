@@ -268,6 +268,7 @@ agent-postbox doctor
 
 Command summary: `send`, `list` (forensic chronology), `inbox` (actionable
 view), `show`, `verify`, `doctor`, `status`, `canary`, `latency`, `capability`,
+`init`, `invite`,
 `ask`. `agent-postbox --help` lists them with the environment variables and
 exit statuses; `agent-postbox <command> --help` has the flags and examples.
 The five message types are a closed set: `ASK`, `ANSWER`, `NOTICE`, `CLAIM`,
@@ -442,7 +443,7 @@ on the wait alone; keep the default there. See PROTOCOL.md section 31.
 | 3 | Contended, nothing written, safe to retry: scope held or being claimed, key being sent by a live process | `send` with `--scope` or `--key` |
 | 130, 143 | Interrupted by SIGINT / SIGTERM; the send released what it held first | `send`, `ask`, `canary` |
 | 10 | An ASK still owes a reply. Only with `inbox --exit-code`, which exits 0 when nothing is owed and 2 when that cannot be known (PROTOCOL.md section 37) | `inbox --exit-code` |
-| 141 | The reader of stdout went away (`list \| head -1`): stopped quietly, no traceback. 128 + SIGPIPE, as a shell reports it | every read-only command: `list`, `inbox`, `show`, `status`, `doctor`, `latency`, `verify`, `capability`, `--help`, `--version` |
+| 141 | The reader of stdout went away (`list \| head -1`): stopped quietly, no traceback. 128 + SIGPIPE, as a shell reports it | every read-only command: `list`, `inbox`, `show`, `status`, `doctor`, `latency`, `verify`, `capability`, `invite`, `--help`, `--version` |
 
 A refusal prints one line on stderr and nothing on stdout (a usage error
 prints the usage and one `error:` line); some are followed by a `hint:` line

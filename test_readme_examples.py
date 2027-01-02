@@ -221,6 +221,16 @@ class ReadmeExamples(unittest.TestCase):
             self.assertIn("canary: UNVERIFIED", doc.stdout)
         page = (ROOT / "docs" / "onboarding-first-exchange.md").read_text(encoding="utf-8")
         self.assertNotIn("`doctor` (exit 2), `canary`", page)
+        # PROTOCOL §20 must not say doctor fails when a canary was never filed.
+        protocol = (ROOT / "PROTOCOL.md").read_text(encoding="utf-8")
+        self.assertNotIn("fails when it is absent or past", protocol)
+        self.assertIn("`canary: UNVERIFIED` and still passes (exit 0)", protocol)
+        # The sentence may wrap; collapse whitespace before matching.
+        collapsed = " ".join(protocol.split())
+        self.assertIn(
+            "Only a filed canary that has lapsed fails (`canary: MISSING_OR_STALE`, exit 2).",
+            collapsed,
+        )
 
     def test_positive_control_failing_example_is_caught(self) -> None:
         self.assertNotEqual(run_blocks(["false"]).returncode, 0)

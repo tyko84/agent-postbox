@@ -1469,6 +1469,9 @@ def test_fuzz(root: Path) -> None:
                        ["--identity", "--capability"], 0),
         "ask": (["ask", "--from", "alice", "--to", "bob", "--subject", "s", "--body", "b"],
                 ["--from", "--to", "--subject", "--capability", "--body", "--body-file"], 0),
+        # init --dir is not fuzzed: hostile values could mkdir outside the temp tree.
+        "init": (["init"], [], 0),
+        "invite": (["invite"], [], 0),
     }
     covered = {name.split()[0] for name in slots} | {"send"}
     check("control: the table has a row for every command the parser accepts",
@@ -2994,6 +2997,284 @@ def _raises(fn: Callable[[str], object], *args: str) -> bool:
     return False
 
 
+def _section_between(text: str, start: str, end: str) -> str:
+    """Body of a markdown `##` section, trimmed; empty if the heading is missing."""
+    if start not in text:
+        return ""
+    body = text.split(start, 1)[1]
+    if end in body:
+        body = body.split(end, 1)[0]
+    return body.strip()
+
+
+def _ps_single_quote_for_test(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _powershell_body_lines(block: str) -> list[str]:
+    """Command/comment lines of the PowerShell section only."""
+    out: list[str] = []
+    in_ps = False
+    for ln in block.splitlines():
+        if ln.startswith("Join the agent-postbox mailbox (Windows PowerShell)"):
+            in_ps = True
+            continue
+        if in_ps and (ln.startswith("cmd.exe:")
+                      or ln.startswith("Join the agent-postbox mailbox (POSIX")):
+            break
+        if in_ps:
+            out.append(ln)
+    return out
+
+
+def _assert_windows_invite_quoting(label: str, block: str, box_abs: str, py: str,
+                                   tool_abs: str) -> None:
+    """Pin PowerShell/cmd/POSIX quoting for one invite block (every platform)."""
+    want = f"$env:AGENT_MAIL_DIR = {_ps_single_quote_for_test(box_abs)}"
+    check(f"{label}: PowerShell always single-quotes AGENT_MAIL_DIR",
+          want in block
+          and f"$env:AGENT_MAIL_DIR = {box_abs}\n" not in block + "\n"
+          and f'$env:AGENT_MAIL_DIR = "{box_abs}"' not in block, block[:500])
+    cmds = [ln for ln in _powershell_body_lines(block) if ln.startswith("& ")]
+    check(f"{label}: PowerShell tool lines use & and a single-quoted exe",
+          bool(cmds) and all(ln.startswith("& '") for ln in cmds), "\n".join(cmds[:6]))
+    check(f"{label}: cmd.exe uses set \"NAME=value\"",
+          f'set "AGENT_MAIL_DIR={box_abs}"' in block
+          and not re.search(r"^set AGENT_MAIL_DIR=", block, re.M), block)
+    export_lines = [ln for ln in block.splitlines() if ln.startswith("export AGENT_MAIL_DIR=")]
+    check(f"{label}: Windows invite also prints POSIX/Git Bash with forward slashes",
+          "POSIX shell or Git Bash" in block and len(export_lines) == 1
+          and "\\" not in export_lines[0], repr(export_lines))
+    check(f"{label}: invite names canary, list --live, and the canonical inbox poll; not join",
+          " canary " in block and " list " in block and " --live" in block
+          and " inbox " in block and "--type ASK,DISPUTE" in block
+          and "--exit-code" in block and " join " not in block, block[-600:])
+    check(f"{label}: invite names this interpreter and tool path",
+          py in block and tool_abs.replace("\\", "/") in block.replace("\\", "/"),
+          block[:300])
+
+
+def _run_powershell_invite_canary(root: Path, box: Path, cwd: Path) -> subprocess.CompletedProcess[str]:
+    """Execute the printed PowerShell env+canary lines; positive control for §51 quoting."""
+    sys.path.insert(0, str(HERE))
+    import agent_mail
+    init = run(None, "init", "--dir", str(box), cwd=cwd)
+    assert init.returncode == 0, init.stderr
+    block = agent_mail.format_invite_block(box, windows=True)
+    # Env assignments + canary + list --live (not the standing inbox poll).
+    script_lines = [
+        ln for ln in _powershell_body_lines(block)
+        if ln.startswith("$env:") or (ln.startswith("& ") and " inbox " not in f" {ln} ")
+    ]
+    script = root / f"run-invite-{box.name}.ps1"
+    script.write_text("\n".join(script_lines) + "\n", encoding="utf-8")
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+        capture_output=True, text=True, cwd=str(cwd), timeout=STEP_TIMEOUT,
+        errors="backslashreplace")
+
+
+def test_init_invite(root: Path) -> None:
+    """`init` / `invite` and the mailbox-local empty registry (PROTOCOL.md section 51)."""
+    print("\ninit and invite (section 51)")
+    sys.path.insert(0, str(HERE))
+    import agent_mail
+
+    # Own tree: test_refusals already uses root/proj/docs/agent-mail.
+    created = root / "init-home" / "docs" / "agent-mail"
+    (root / "init-home" / ".git").mkdir(parents=True)
+    r = run(None, "init", "--dir", str(created), cwd=root / "init-home")
+    check("init --dir creates the mailbox and an empty registry",
+          r.returncode == 0 and created.is_dir() and (created / "PARTICIPANTS.md").is_file()
+          and "created mailbox" in r.stdout and "wrote empty registry" in r.stdout,
+          repr(r.stdout[:300]) + repr(r.stderr[:200]))
+    text = (created / "PARTICIPANTS.md").read_text(encoding="utf-8")
+    check("new registry has no example identities, aliases or capabilities",
+          "agent-a" not in text and "agent-b" not in text and "| `team`" not in text
+          and "## Aliases" in text and "| Identity |" in text, text[:200])
+    check("invite block names AGENT_MAIL_DIR, this interpreter, canary, list --live, "
+          "canonical inbox poll; not join",
+          "AGENT_MAIL_DIR=" in r.stdout and sys.executable in r.stdout
+          and " canary " in r.stdout and " list " in r.stdout and " --live" in r.stdout
+          and " inbox " in r.stdout and "--type ASK,DISPUTE" in r.stdout
+          and "--exit-code" in r.stdout
+          and " join " not in r.stdout and "Mail is evidence" in r.stdout, r.stdout[-700:])
+
+    # Claiming / Capabilities must not drift from PARTICIPANTS.template.md.
+    tmpl_path = HERE / "PARTICIPANTS.template.md"
+    if tmpl_path.is_file():
+        tmpl = tmpl_path.read_text(encoding="utf-8").replace("{{DEST}}/", "").replace("{{DEST}}", "")
+        empty = agent_mail.EMPTY_PARTICIPANTS
+        claim_t = _section_between(tmpl, "## Claiming a row", "## Aliases")
+        claim_e = _section_between(empty, "## Claiming a row", "## Aliases")
+        caps_t = _section_between(tmpl, "## Capabilities (PROTOCOL.md §21)",
+                                  "## Identity binding")
+        caps_e = _section_between(empty, "## Capabilities (PROTOCOL.md §21)",
+                                  "## Identity binding")
+        check("EMPTY_PARTICIPANTS Claiming paragraph matches PARTICIPANTS.template.md",
+              claim_t == claim_e, f"template={claim_t!r}\nempty={claim_e!r}")
+        check("EMPTY_PARTICIPANTS Capabilities paragraph matches PARTICIPANTS.template.md",
+              caps_t == caps_e, f"template={caps_t!r}\nempty={caps_e!r}")
+        check("EMPTY_PARTICIPANTS does not claim list without --live drops NOTICE",
+              "drops NOTICE" not in empty and "without `--live`" not in empty, empty)
+    else:
+        print("  SKIP  EMPTY_PARTICIPANTS vs template (template not shipped here)")
+
+    check("## Aliases heading is required; ### Aliases / prose do not stop fall-through",
+          agent_mail._aliases_section_declared("## Aliases\n\n| Alias | Writers |\n")
+          and not agent_mail._aliases_section_declared("### Aliases\n\nok\n")
+          and not agent_mail._aliases_section_declared("see ## Aliases in docs\n")
+          and not agent_mail._aliases_section_declared("use `## Aliases` in a span\n"))
+
+    # Outer example aliases must not apply to a new empty registry (§49 / §51).
+    cwd_outer = root / "outer-cwd"
+    cwd_outer.mkdir()
+    (cwd_outer / "PARTICIPANTS.md").write_text(
+        "## Aliases\n\n| Alias | Writers |\n|---|---|\n| `team` | `bob` |\n", encoding="utf-8")
+    prev = os.environ.get("AGENT_MAIL_DIR")
+    os.environ["AGENT_MAIL_DIR"] = str(created)
+    try:
+        saved = os.getcwd()
+        os.chdir(cwd_outer)
+        try:
+            aliases = agent_mail.load_aliases()
+            source = agent_mail._alias_table_source()[1]
+        finally:
+            os.chdir(saved)
+    finally:
+        if prev is None:
+            os.environ.pop("AGENT_MAIL_DIR", None)
+        else:
+            os.environ["AGENT_MAIL_DIR"] = prev
+    check("empty init registry does not fall through to outer aliases",
+          aliases == {} and source is not None
+          and source.resolve() == (created / "PARTICIPANTS.md").resolve(),
+          f"aliases={aliases!r} source={source!r}")
+
+    before = snapshot(created)
+    reg_bytes = (created / "PARTICIPANTS.md").read_bytes()
+    again = run(None, "init", "--dir", str(created), cwd=root / "init-home")
+    check("idempotent re-init keeps the registry and messages, reprints invite",
+          again.returncode == 0 and "kept existing registry" in again.stdout
+          and "wrote empty registry" not in again.stdout
+          and snapshot(created) == before
+          and (created / "PARTICIPANTS.md").read_bytes() == reg_bytes
+          and sys.executable in again.stdout, again.stdout + again.stderr)
+
+    adopted = root / "adopt"
+    adopted.mkdir()
+    mid = hand(adopted, "I0", "NOTICE", "alice", "bob", "2030-01-01T09:00:00Z", "keep-me")
+    legacy = adopted.parent / "PARTICIPANTS.md"
+    legacy.write_text(
+        "| Identity | Reachable | Mechanism | Verified | can | cannot | uid |\n"
+        "|---|---|---|---|---|---|---|\n"
+        "| `alice` | no | poll | no | | | |\n", encoding="utf-8")
+    before_adopt = snapshot(adopted)
+    legacy_bytes = legacy.read_bytes()
+    ad = run(None, "init", "--dir", str(adopted))
+    check("adopt keeps messages and a legacy parent registry; does not write an inner one",
+          ad.returncode == 0 and "adopted mailbox" in ad.stdout
+          and "kept existing registry" in ad.stdout
+          and snapshot(adopted) == before_adopt
+          and legacy.read_bytes() == legacy_bytes
+          and not (adopted / "PARTICIPANTS.md").exists()
+          and mid in "".join(p.name for p in adopted.iterdir()), ad.stdout + ad.stderr)
+
+    # Own parent so the adopt test's legacy root/PARTICIPANTS.md is not this mailbox's.
+    no_reg = root / "bare-parent" / "bare-box"
+    no_reg.mkdir(parents=True)
+    (no_reg / f"{P}N0-m.md").write_text(
+        f"---\nid: {P}N0\ntype: NOTICE\nfrom: a\nto: b\ndate: 2030-01-01T00:00:00Z\n"
+        "subject: x\n---\n\nbody\n", encoding="utf-8")
+    msg_before = {p.name: p.read_bytes() for p in no_reg.iterdir()}
+    br = run(None, "init", "--dir", str(no_reg))
+    check("adopt without a registry writes an empty inner one and leaves messages",
+          br.returncode == 0 and (no_reg / "PARTICIPANTS.md").is_file()
+          and "agent-a" not in (no_reg / "PARTICIPANTS.md").read_text(encoding="utf-8")
+          and {p.name: p.read_bytes() for p in no_reg.iterdir()
+               if p.name != "PARTICIPANTS.md"} == msg_before, br.stdout + br.stderr)
+
+    if IS_SPEC_CHECKOUT and (HERE / ".git").exists():
+        spec_box = HERE / "docs" / "agent-mail"
+        refused = run(None, "init", "--dir", str(spec_box), cwd=HERE)
+        check("init refuses the spec checkout mailbox (same as send)",
+              refused.returncode == 2 and "refusing to init the spec checkout" in refused.stderr
+              and refused.stdout == "", refused.stderr)
+    else:
+        print("  SKIP  init refuses the spec checkout (not a git checkout of the spec)")
+
+    # Quoting unit tests on every platform (forced Windows formatting).
+    plain_box = root / "plainmail"
+    plain_box.mkdir()
+    (plain_box / "PARTICIPANTS.md").write_text(agent_mail.EMPTY_PARTICIPANTS, encoding="utf-8")
+    spaced_box = root / "path with spaces" / "mail"
+    spaced_box.mkdir(parents=True)
+    (spaced_box / "PARTICIPANTS.md").write_text(agent_mail.EMPTY_PARTICIPANTS, encoding="utf-8")
+    tool_abs = str((HERE / "agent_mail.py").resolve())
+    py = sys.executable
+    for label, box in (("plain path", plain_box), ("path with spaces", spaced_box)):
+        block = agent_mail.format_invite_block(box, windows=True)
+        _assert_windows_invite_quoting(label, block, str(box.resolve()), py, tool_abs)
+
+    spaced = root / "another spaced" / "mail"
+    sp = run(None, "init", "--dir", str(spaced))
+    export = next((ln for ln in sp.stdout.splitlines()
+                   if ln.startswith("export AGENT_MAIL_DIR=")), "")
+    check("init quotes a mailbox path that contains spaces (host form)",
+          sp.returncode == 0 and "another spaced" in export
+          and (export.startswith("export AGENT_MAIL_DIR='")
+               or export.startswith('export AGENT_MAIL_DIR="')),
+          export or sp.stdout)
+
+    inv_box = root / "invite-box"
+    inv_box.mkdir()
+    (inv_box / "PARTICIPANTS.md").write_text(agent_mail.EMPTY_PARTICIPANTS, encoding="utf-8")
+    before_inv = snapshot(inv_box)
+    inv = run(inv_box, "invite")
+    check("invite is read-only and reprints paths + canary/list/inbox steps",
+          inv.returncode == 0 and snapshot(inv_box) == before_inv
+          and str(inv_box.resolve()) in inv.stdout
+          and sys.executable in inv.stdout
+          and " canary " in inv.stdout and " list " in inv.stdout
+          and " inbox " in inv.stdout and " join " not in inv.stdout, inv.stdout + inv.stderr)
+    missing = run(root / "no-such-mailbox", "invite")
+    check("invite with no mailbox exits 2 and writes nothing",
+          missing.returncode == 2 and "NO MAILBOX" in missing.stderr and missing.stdout == "",
+          missing.stderr)
+
+    # Atomic create: a pre-existing registry is never replaced (FileExists via _publish).
+    atom = root / "atomic"
+    atom.mkdir()
+    marker = b"DO-NOT-REPLACE\n"
+    (atom / "PARTICIPANTS.md").write_bytes(marker)
+    ar = run(None, "init", "--dir", str(atom))
+    check("init never overwrites an existing registry (atomic create)",
+          ar.returncode == 0 and (atom / "PARTICIPANTS.md").read_bytes() == marker
+          and "kept existing registry" in ar.stdout, ar.stdout + ar.stderr)
+
+    # Windows: execute the printed PowerShell lines (plain and spaced paths).
+    if os.name == "nt":
+        for name in ("psplain", "ps with spaces"):
+            cwd = root / f"cwd-{name.replace(' ', '_')}"
+            cwd.mkdir()
+            box = root / name / "mail"
+            before_docs = (cwd / "docs" / "agent-mail").exists()
+            cp = _run_powershell_invite_canary(root, box, cwd)
+            md_files = list(box.glob("*.md"))
+            canaries = [p for p in md_files if p.name != "PARTICIPANTS.md"]
+            check(f"PowerShell invite ({name}): canary lands in the named mailbox",
+                  cp.returncode == 0 and len(canaries) >= 1
+                  and any("PICKUP-CANARY" in p.read_text(encoding="utf-8", errors="replace")
+                          or "canary" in p.read_text(encoding="utf-8", errors="replace").lower()
+                          for p in canaries),
+                  repr(cp.stdout[-300:]) + repr(cp.stderr[-300:]) + f" files={ [p.name for p in md_files] }")
+            check(f"PowerShell invite ({name}): no docs/agent-mail under cwd",
+                  not (cwd / "docs" / "agent-mail").exists() or before_docs,
+                  f"cwd={cwd} leaked={(cwd / 'docs' / 'agent-mail')}")
+    else:
+        print("  SKIP  PowerShell invite execution (not Windows; quoting unit-tested above)")
+
+
 def main() -> int:
     if os.name == "nt":   # the harness prints labels with non-cp1252 characters
         sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -3030,6 +3311,7 @@ def main() -> int:
         test_fanout_holds(root)
         test_silent_recipient(root)
         test_vanished_file(root)
+        test_init_invite(root)
     faulthandler.cancel_dump_traceback_later()
     if KNOWN:
         print(f"\nKNOWN ({len(KNOWN)}; defects outside this file's reach, not failures):")

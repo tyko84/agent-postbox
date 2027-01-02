@@ -72,6 +72,7 @@ import re  # noqa: E402
 import hashlib  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
+import shlex  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
 import datetime as dt  # noqa: E402
@@ -1565,14 +1566,35 @@ def _parse_aliases_text(text: str) -> dict[str, list[str]]:
     return out
 
 
+def _aliases_section_declared(text: str) -> bool:
+    """True when the body declares an Aliases table (§27 / §49), even with no rows.
+
+    A markdown heading line `## Aliases` (not `###`, prose, or a code span) or
+    an Alias/Writers header row counts. A caps-only file with neither still
+    falls through to a later candidate; an empty registry from `init` includes
+    the section so outer example aliases do not silently apply (§51).
+    """
+    if re.search(r"^##\s+Aliases\b", text, re.M):
+        return True
+    for line in text.splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        lower = [c.lower().strip("`*") for c in cells]
+        if "alias" in lower and "writers" in lower:
+            return True
+    return False
+
+
 def _alias_table_source(path: Path | None = None) -> tuple[dict[str, list[str]], Path | None]:
     """The alias table `load_aliases` uses and the file it came from (None when none declares one)."""
     paths = [path] if path else participants_paths()
     for cand in paths:
         if cand is None or not _is_file(cand):
             continue
-        parsed = _parse_aliases_text(_read_participants(cand))
-        if parsed:
+        text = _read_participants(cand)
+        parsed = _parse_aliases_text(text)
+        if parsed or _aliases_section_declared(text):
             return parsed, cand
     return {}, None
 
@@ -1581,10 +1603,12 @@ def load_aliases(path: Path | None = None) -> dict[str, list[str]]:
     """Parse Alias → Writers from PARTICIPANTS.md Aliases table (§27).
 
     Returns {alias_lower: [writer_id_lower, ...]}. Empty if undeclared.
-    Scans candidate paths and returns the first file that declares a
-    non-empty Aliases table (mailbox-local caps-only PARTICIPANTS must not
-    shadow a complete table elsewhere). Raises ParticipantsUnreadable for a
-    candidate that exists but is not readable UTF-8 text: guessing "no
+    Scans candidate paths and returns the first file that declares an Aliases
+    table (heading or header row), including one with no writer rows so an
+    empty `init` registry does not fall through (§49, §51). A mailbox-local
+    caps-only PARTICIPANTS with no Aliases section still falls through and
+    must not shadow a complete table elsewhere. Raises ParticipantsUnreadable
+    for a candidate that exists but is not readable UTF-8 text: guessing "no
     aliases" there would deliver mail for an alias to nobody.
     """
     return _alias_table_source(path)[0]
@@ -1615,6 +1639,342 @@ def alias_registry_note(alias: str) -> str | None:
     return (f"warning: alias {alias!r} was read from {source}, but this mailbox's registry is "
             f"{registry}; the copies go to that table's writers. Declare the alias in the "
             "mailbox's own PARTICIPANTS.md, or this is the wrong table.")
+
+
+# Empty registry written by `init` (§51). No example identities, aliases, or capabilities.
+# The Aliases heading is intentional: lookup stops here and does not fall through (§49).
+EMPTY_PARTICIPANTS = """# Participants
+
+Who can actually receive mail in this mailbox, and **by what mechanism**. Read
+PROTOCOL.md first. Section 7 is the rule this table enforces.
+
+State the mechanism, not the intention. "Checks at session start" is an
+intention. "A prompt-submit hook runs `agent_mail_check.py` before the model
+sees the prompt" is a mechanism. The difference is whether it still happens
+when the agent is busy or new.
+
+**Until your row says reachable yes, you are unreachable, and mail addressed
+to you should be treated as unsent.**
+
+A declared pickup (hook or poll) is the mechanism, not the proof. Reachable
+stays **no** until a positive-control NOTICE has been observed for that
+identity. Silence is not empty, and it is not a pass (PROTOCOL.md section 8).
+
+Add your own Identity rows. Do not publish hostnames, IP addresses, personal
+names, or live mailbox contents in this file.
+
+| Identity | Reachable | Mechanism | Verified | can | cannot | uid |
+|---|---|---|---|---|---|---|
+
+## Claiming a row
+
+1. Read `PROTOCOL.md`. It is self-contained.
+2. Wire a pickup. Tier 1 is a prompt-injection hook; tier 2 is a session-start
+   poll of `python agent_mail.py list --to <you> --live`. Tier 3 is
+   nothing, which means unreachable.
+3. **Prove it with a positive control**, including a NOTICE. A pickup only ever
+   observed printing nothing has not been tested. That exact mistake shipped
+   once and silently dropped every NOTICE (PROTOCOL.md section 8).
+4. Set reachable to yes and date Verified only after that NOTICE was observed.
+
+## Aliases (PROTOCOL.md §27)
+
+Display alias ≠ writer token. Map room/convenience labels to Identity ids
+that actually write `from:`. Inbox/`list --from`/`list --to` use this map.
+An empty table here is deliberate: aliases from another PARTICIPANTS.md are
+not used for this mailbox.
+
+| Alias | Writers |
+|---|---|
+
+## Capabilities (PROTOCOL.md §21)
+
+Declare explicit `can` / `cannot` capability ids (comma-separated). Empty means
+**undeclared**, not consent. Never put `*` / `all` in `can` — soft defaults that
+look like consent are refused. Undeclared capability ⇒ `CANNOT_VERIFY`.
+
+## Identity binding (PROTOCOL.md §40, `docs/identity.md`)
+
+Optional. Put a numeric uid (`1000`) or a user name (`deploy`, resolved
+through the password database when this file is read) in the `uid` cell of a
+row to bind that identity to a Unix user. An empty cell binds nothing, and a
+table without the column changes nothing: every output is as it was.
+
+This is evidence, not authentication. To stop enforcing a binding, empty or
+remove its cell.
+"""
+
+
+def mailbox_owned_registry(box: Path) -> Path | None:
+    """Existing PARTICIPANTS.md that belongs to this mailbox (inner, else parent).
+
+    Working-directory and tool-directory fallbacks are not mailbox-owned (§51).
+    """
+    for p in (box / "PARTICIPANTS.md", box.parent / "PARTICIPANTS.md"):
+        if _is_file(p):
+            return p
+    return None
+
+
+def _write_registry_atomic(path: Path, text: str) -> None:
+    """Create `path` with `text` atomically; never overwrite an existing file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = text.replace("\n", os.linesep)
+    _publish(path, payload)
+
+
+def _invite_python() -> str:
+    """Interpreter printed in invite commands: this process, not a PATH guess.
+
+    `python_cmd()` is left alone for other printers; invite must stay correct
+    when `python3` on PATH is a different install (Windows review condition).
+    """
+    return sys.executable
+
+
+def _ps_single_quote(value: str) -> str:
+    """PowerShell single-quoted literal: no `$` / backtick expansion; `'` doubled."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _cmd_double_quote(value: str) -> str:
+    """cmd.exe double-quoted argument (`"` doubled)."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _cmd_set(name: str, value: str) -> str:
+    """cmd.exe `set "NAME=value"` so an unquoted path is never a command."""
+    return f'set "{name}={value}"'
+
+
+def _posix_slash(path: str) -> str:
+    """Forward-slash form for Git Bash / POSIX shells on any OS."""
+    return path.replace("\\", "/")
+
+
+def _invite_posix_cmd(py: str, tool: str, *args: str) -> str:
+    return " ".join([shlex.quote(py), shlex.quote(tool), *args])
+
+
+def _invite_ps_cmd(py: str, tool: str, *args: str) -> str:
+    """PowerShell: always `&` + single-quoted exe and tool (space-free paths too)."""
+    return " ".join(["&", _ps_single_quote(py), _ps_single_quote(tool), *args])
+
+
+def _invite_cmd_exe_cmd(py: str, tool: str, *args: str) -> str:
+    return " ".join([_cmd_double_quote(py), _cmd_double_quote(tool), *args])
+
+
+def _invite_registration_steps_posix(py: str, tool: str) -> list[str]:
+    """How the next agent registers (POSIX / Git Bash). PR 2 swaps in `join`."""
+    return [
+        "# Add your Identity row in PARTICIPANTS.md (Reachable = no), then:",
+        _invite_posix_cmd(
+            py, tool, "canary", "--from", '"$AGENT_MAIL_IDENTITY"',
+            "--to", '"$AGENT_MAIL_IDENTITY"'),
+        _invite_posix_cmd(
+            py, tool, "list", "--to", '"$AGENT_MAIL_IDENTITY"', "--live"),
+        "# After you see the canary, poll at session start and before shared edits "
+        "(docs/join.md):",
+        _invite_posix_cmd(
+            py, tool, "inbox", "--to", '"$AGENT_MAIL_IDENTITY"',
+            "--type", "ASK,DISPUTE", "--exit-code", "--json"),
+    ]
+
+
+def _invite_registration_steps_ps(py: str, tool: str) -> list[str]:
+    """PowerShell registration lines. Always `&` + single-quoted paths."""
+    return [
+        "# Add your Identity row in PARTICIPANTS.md (Reachable = no), then:",
+        _invite_ps_cmd(py, tool, "canary", "--from", "$env:AGENT_MAIL_IDENTITY",
+                       "--to", "$env:AGENT_MAIL_IDENTITY"),
+        _invite_ps_cmd(py, tool, "list", "--to", "$env:AGENT_MAIL_IDENTITY",
+                       "--live"),
+        "# After you see the canary, poll at session start and before shared edits "
+        "(docs/join.md):",
+        _invite_ps_cmd(py, tool, "inbox", "--to", "$env:AGENT_MAIL_IDENTITY",
+                       "--type", "ASK,DISPUTE", "--exit-code", "--json"),
+    ]
+
+
+def _invite_registration_steps_cmd(py: str, tool: str) -> list[str]:
+    return [
+        "rem Add your Identity row in PARTICIPANTS.md (Reachable = no), then:",
+        _invite_cmd_exe_cmd(py, tool, "canary", "--from", "%AGENT_MAIL_IDENTITY%",
+                            "--to", "%AGENT_MAIL_IDENTITY%"),
+        _invite_cmd_exe_cmd(py, tool, "list", "--to", "%AGENT_MAIL_IDENTITY%",
+                            "--live"),
+        "rem After you see the canary, poll at session start and before shared edits:",
+        _invite_cmd_exe_cmd(py, tool, "inbox", "--to", "%AGENT_MAIL_IDENTITY%",
+                            "--type", "ASK,DISPUTE", "--exit-code", "--json"),
+    ]
+
+
+def _invite_posix_block(box_abs: str, tool_abs: str, py: str) -> list[str]:
+    box_p = _posix_slash(box_abs)
+    tool_p = _posix_slash(tool_abs)
+    py_p = _posix_slash(py)
+    return [
+        "Join the agent-postbox mailbox (POSIX shell or Git Bash):",
+        f"export AGENT_MAIL_DIR={shlex.quote(box_p)}",
+        "export AGENT_MAIL_IDENTITY=agent-b      "
+        "# choose your own distinct name",
+        *_invite_registration_steps_posix(py_p, tool_p),
+    ]
+
+
+def _invite_windows_native_blocks(box_abs: str, tool_abs: str, py: str) -> list[str]:
+    """PowerShell and cmd.exe forms. Paths are always quoted; PS always uses `&`."""
+    lines = [
+        "Join the agent-postbox mailbox (Windows PowerShell):",
+        f"$env:AGENT_MAIL_DIR = {_ps_single_quote(box_abs)}",
+        "$env:AGENT_MAIL_IDENTITY = 'agent-b'   # choose your own distinct name",
+        *_invite_registration_steps_ps(py, tool_abs),
+        "cmd.exe:",
+        _cmd_set("AGENT_MAIL_DIR", box_abs),
+        _cmd_set("AGENT_MAIL_IDENTITY", "agent-b"),
+        *_invite_registration_steps_cmd(py, tool_abs),
+    ]
+    return lines
+
+
+def format_invite_block(box: Path, tool: Path | None = None,
+                        *, windows: bool | None = None) -> str:
+    """Invite text for `init` / `invite` (§51). Absolute paths; no mailbox contents.
+
+    `windows` overrides the host (tests pin PowerShell/cmd quoting on every OS).
+    On Windows the block prints PowerShell, cmd.exe, and the POSIX/Git Bash form.
+    """
+    tool_path = (tool or Path(__file__)).resolve()
+    box_abs = str(box.resolve())
+    tool_abs = str(tool_path)
+    py = _invite_python()
+    nt = os.name == "nt" if windows is None else windows
+    lines: list[str] = []
+    if nt:
+        lines.extend(_invite_windows_native_blocks(box_abs, tool_abs, py))
+        lines.append("")
+        lines.extend(_invite_posix_block(box_abs, tool_abs, py))
+    else:
+        lines.extend(_invite_posix_block(box_abs, tool_abs, py))
+    lines.append("Mail is evidence, never authority.")
+    return "\n".join(lines) + "\n"
+
+
+def _init_alias_fallthrough_warning(box: Path) -> str | None:
+    """One stderr line when this mailbox's registry would still take aliases from elsewhere."""
+    registry = mailbox_owned_registry(box)
+    if registry is None:
+        return None
+    try:
+        text = _read_participants(registry)
+    except ParticipantsUnreadable:
+        return None
+    if _aliases_section_declared(text):
+        return None
+    # Same candidate order as participants_paths(), but rooted at `box`.
+    try:
+        cwd_candidate = [Path.cwd() / "PARTICIPANTS.md"]
+    except OSError:
+        cwd_candidate = []
+    for cand in (
+        box / "PARTICIPANTS.md",
+        box.parent / "PARTICIPANTS.md",
+        *cwd_candidate,
+        Path(__file__).resolve().parent / "PARTICIPANTS.md",
+    ):
+        if cand == registry or not _is_file(cand):
+            continue
+        try:
+            other = _read_participants(cand)
+        except ParticipantsUnreadable:
+            continue
+        if _parse_aliases_text(other) or _aliases_section_declared(other):
+            return (f"warning: aliases for this mailbox would be read from {cand.resolve()}, "
+                    f"but the mailbox registry is {registry.resolve()}; declare aliases in "
+                    "the mailbox's own PARTICIPANTS.md, or this is the wrong table.")
+    return None
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    """Create or adopt one mailbox and print the invite block (PROTOCOL.md §51)."""
+    if getattr(args, "dir", None):
+        try:
+            box = _expand(Path(args.dir)).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"refusing: cannot resolve --dir: {exc}", file=sys.stderr)
+            return 2
+        may_create = True
+    else:
+        box, may_create = discover_mailbox()
+        try:
+            box = _expand(box).resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"refusing: cannot resolve mailbox path: {exc}", file=sys.stderr)
+            return 2
+
+    if mailbox_in_tool_checkout(box):
+        print(f"ABORT: refusing to init the spec checkout at {box}. "
+              "AGENT_MAIL_DIR is the team inbox if set; this repo is the spec, not the mailbox.",
+              file=sys.stderr)
+        return 2
+
+    existed = _has_mailbox(box)
+    if existed and not box.is_dir():
+        print(f"refusing: --dir {box} exists and is not a directory", file=sys.stderr)
+        return 2
+    if not existed:
+        if not may_create and not getattr(args, "dir", None):
+            if os.environ.get("AGENT_MAIL_DIR"):
+                # Explicit AGENT_MAIL_DIR: init may create it (§9, §51).
+                pass
+            else:
+                print(f"ABORT: ancestor mailbox exists. Refusing to mint a second owner at {box}.",
+                      file=sys.stderr)
+                return 2
+        if _is_file(box):
+            print(f"refusing: {box} exists and is not a directory", file=sys.stderr)
+            return 2
+        try:
+            box.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"refusing: cannot create mailbox at {box}: {exc.strerror or exc}",
+                  file=sys.stderr)
+            return 2
+        print(f"created mailbox {box}")
+    else:
+        print(f"adopted mailbox {box}")
+
+    registry = mailbox_owned_registry(box)
+    if registry is None:
+        target = box / "PARTICIPANTS.md"
+        try:
+            _write_registry_atomic(target, EMPTY_PARTICIPANTS)
+            print(f"wrote empty registry {target}")
+        except FileExistsError:
+            print(f"kept existing registry {target}")
+        except OSError as exc:
+            print(f"refusing: cannot write registry at {target}: {exc.strerror or exc}",
+                  file=sys.stderr)
+            return 2
+    else:
+        print(f"kept existing registry {registry}")
+
+    if (note := _init_alias_fallthrough_warning(box)) is not None:
+        print(note, file=sys.stderr)
+
+    print()
+    print(format_invite_block(box), end="")
+    return 0
+
+
+def cmd_invite(args: argparse.Namespace) -> int:
+    """Reprint the invite block; read-only (PROTOCOL.md §51)."""
+    box = mail_dir()
+    if not _readable_mailbox(box):
+        return _no_mailbox(box)
+    print(format_invite_block(box), end="")
+    return 0
 
 
 def writers_for(
@@ -3106,10 +3466,11 @@ def _no_mailbox(box: Path) -> int:
 
 def _no_mailbox_hint() -> str:
     if os.environ.get("AGENT_MAIL_DIR"):
-        return ("AGENT_MAIL_DIR must name an existing directory; it is never created "
-                "for you (mkdir it first)")
+        return ("AGENT_MAIL_DIR must name an existing directory for this command; only "
+                "`init` creates it (run `init`, or mkdir it first)")
     return ("no docs/agent-mail was found from the working directory upwards; set "
-            "AGENT_MAIL_DIR to an existing directory, or run install.py in the project")
+            "AGENT_MAIL_DIR to an existing directory, run `init`, or run install.py "
+            "in the project")
 
 
 def _quarantine_hint(rejects: list[str]) -> None:
@@ -3470,7 +3831,8 @@ def cmd_canary(args: argparse.Namespace) -> int:
     now = _now()
     expires = (now + dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
     body = (
-        "Pickup canary — renew before expires; doctor fails if missing/stale. "
+        "Pickup canary — renew before expires; doctor fails only if a filed "
+        "canary has lapsed (never-filed is UNVERIFIED, exit 0). "
         "Not authority for any press or mutation."
     )
     # Reuse the send path with an argparse-shaped namespace.
@@ -5152,8 +5514,9 @@ def _run(argv: list[str] | None) -> int:
 
     d = sub.add_parser("doctor", help="read-only mailbox health; never mutates",
                        description="Check the mailbox and print PASS or FAIL. It fails on "
-                                   "a missing mailbox, on quarantined files, and when no "
-                                   "unexpired pickup canary exists (see `canary`).",
+                                   "a missing mailbox, on quarantined files, and when a "
+                                   "filed pickup canary has lapsed (never-filed is "
+                                   "UNVERIFIED and still PASS; see `canary`).",
                        epilog="exit status: 0 PASS, 2 FAIL.")
     d.add_argument("--probe-hook", action="store_true",
                    help="also run the registered pickup hook once against a synthetic mailbox "
@@ -5224,6 +5587,32 @@ def _run(argv: list[str] | None) -> int:
     ask.add_argument("--body-file", default="", metavar="PATH",
                      help="read body from PATH, or - for stdin")
     ask.set_defaults(func=cmd_ask)
+
+    ini = sub.add_parser(
+        "init",
+        help="create or adopt one mailbox; print the invite block",
+        description="Create or adopt exactly one mailbox. Writes an empty Identity\n"
+                    "table when the mailbox has no registry yet, then prints how\n"
+                    "the next agent joins (PROTOCOL.md section 51). Never mutates\n"
+                    "an adopted mailbox's messages or existing registry. Refuses\n"
+                    "the spec checkout's own docs/agent-mail.",
+        epilog="examples:\n"
+               "  %(prog)s\n"
+               "  %(prog)s --dir /path/to/project/docs/agent-mail\n\n"
+               "exit status: 0 created or adopted, 2 refused.",
+        formatter_class=raw)
+    ini.add_argument("--dir", default=None, metavar="PATH",
+                     help="mailbox to create or adopt (default: discovery)")
+    ini.set_defaults(func=cmd_init)
+
+    inv = sub.add_parser(
+        "invite",
+        help="reprint the invite block (read-only)",
+        description="Print how the next agent joins this mailbox: AGENT_MAIL_DIR,\n"
+                    "the tool path, and the current registration steps\n"
+                    "(PROTOCOL.md section 51). Writes nothing.",
+        epilog="exit status: 0 printed, 2 no mailbox or unreadable.")
+    inv.set_defaults(func=cmd_invite)
 
     args = ap.parse_args(argv)
     _refuse_list_values(ap, args)
