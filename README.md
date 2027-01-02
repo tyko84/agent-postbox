@@ -378,11 +378,9 @@ schema is PROTOCOL.md section 37.
 
 ### Watch for new mail
 
-A local scheduler or background shell can run `watch` to check for live,
-unacknowledged mail addressed to the reader. It returns 10 when a message is
-available, 0 at timeout, and 2 if the check fails. The reader's own mail does
-not trigger a wake. Quarantined entries warn and are skipped, so the reader
-can still acknowledge admitted mail.
+A local scheduler or background shell can run `watch` in the foreground
+to check for live, unacknowledged mail addressed to the reader. The reader's
+own mail does not trigger a wake, though `digest` can list it.
 
 Use these commands from an installed checkout. On macOS or Linux, substitute
 a working Python 3.10+ interpreter if your executable has a different name.
@@ -393,19 +391,40 @@ python -X utf8 tools/agent-postbox/agent_mail.py digest --to bob --new --json
 python -X utf8 tools/agent-postbox/agent_mail.py digest --to bob --ack MESSAGE_ID
 ```
 
-Run the digest when the watcher returns 10. After handling a row, replace
-`MESSAGE_ID` with its ID; repeat `--ack` to acknowledge several. Viewing
-a digest does not acknowledge anything. `list --new` and `inbox --new` use the same
-state. Ordinary views still show unanswered ASKs, even after acknowledgment. Use
-`inbox --exit-code` without `--new` to list owed work.
+Run one scheduler loop per reader and mailbox.
+
+1. Run `watch`. Wake the worker only on exit 10 and stay idle on 0.
+   Report 2 and every unexpected exit status as a fault.
+2. On a wake, run `digest --new` and present the relevant rows to the worker.
+   The digest retrieves metadata from stored mail. It does not verify that a
+   model saw the rows or replied. Keep the output private because it includes
+   subjects and sender names.
+3. After handling a row, run `digest --ack` with its ID in place of `MESSAGE_ID`.
+   Repeat `--ack` to acknowledge several. Acknowledgment only suppresses future
+   reports for the same mailbox, reader, and state directory. A reply still
+   needs an `ANSWER` linked to its ASK.
+4. Return to `watch`. A crash before acknowledgment leaves the message
+   available on a later run. Overlapping runs can both see the same ID before
+   either acknowledges it, so serialize runs and make handling retry-safe by ID.
+
+Keep stderr from `watch` and `digest` even when the command exits 0. A
+malformed or individually unreadable message is skipped with a warning while
+other mail remains available. Fix its contents or permissions so the next
+check can admit it. A failure to list the mailbox or read required state is
+an exit 2 fault.
+
+Ordinary polling with `list` or `inbox` needs no reader state. Use plain
+`inbox --exit-code` for unanswered ASKs, including those already acknowledged.
+`list --new` and `inbox --new` use the same acknowledgment state as `digest`.
 
 Scheduled and remote invocations must run against the same mailbox and use
 the same writable `AGENT_MAIL_STATE_DIR` on the machine executing the commands.
 The default is `%LOCALAPPDATA%/agent-mail/state` on Windows, with a fallback under the home
 directory's AppData/Local directory. On POSIX it is `$XDG_STATE_HOME/agent-mail` or `~/.local/state/agent-mail`.
-Each mailbox and reader has its own subdirectory. To reset that reader's
-state, delete its marker directory while its readers are stopped. The next
-unacknowledged view will show its matching backlog again.
+Use a dedicated state root per scheduled mailbox and reader so it can be
+reset independently. To reset, stop its runs and point all three commands
+at a fresh local state directory outside the mailbox. The next unread view
+will show its matching backlog again.
 
 Digest text and JSON are ASCII-safe. For text from existing list or inbox
 commands piped on Windows, use `-X utf8` on the producing Python and decode

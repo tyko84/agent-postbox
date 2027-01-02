@@ -2655,7 +2655,10 @@ output flags. State has no effect on the shared mailbox, replies or the wire
 format. `AGENT_MAIL_STATE_DIR` controls the state root. The defaults are
 `%LOCALAPPDATA%/agent-mail/state` on Windows (with a home AppData/Local fallback), and
 `$XDG_STATE_HOME/agent-mail` or `~/.local/state/agent-mail` on POSIX. The state root and
-its reader namespace must resolve outside the mailbox.
+its reader namespace must resolve outside the mailbox. Use a dedicated state
+root to reset a scheduled reader independently by switching to a fresh root.
+Overlapping read runs may list a message before either acknowledges it.
+Serialize scheduled runs and make handling retry-safe by message ID.
 
 **Watch.** `watch --to <reader> [--type ...] [--timeout SECONDS]` scans the
 backlog and checks for matching live, unacknowledged mail while waiting.
@@ -2663,9 +2666,11 @@ It skips the reader's own messages. The default timeout is 30 seconds and the
 allowed whole-second range is 0 to 3600; zero checks once. It uses monotonic
 time and sleeps for at most one second or the remaining timeout. It exits 10
 when there is mail, 0 on timeout, and 2 on invalid input or if the mailbox or
-reader state cannot be inspected. A quarantined entry is omitted with one
-warning per invocation. Failure to list the mailbox is a fault. Watch is
-silent on stdout and does not write state.
+reader state cannot be inspected. A malformed or individually unreadable
+entry is omitted with one warning per invocation. Keep stderr even on exit
+0; repairing the file or restoring read access makes it eligible on a later
+scan. Failure to list the mailbox is a fault. Watch is silent on stdout and
+does not write state.
 
 **Digest.** `digest --to <reader> [--type ...] [--limit N] [--new] [--json]` lists live
 mail, the newest 20 rows by default, in chronological display order. Text has
@@ -2673,7 +2678,15 @@ one ASCII-safe metadata line per row. JSON is ASCII-safe with schema
 `agent-postbox-digest-v1` and integer counts `matched`, `returned`,
 `truncated`, `owed_truncated` and `quarantined`, plus a `messages`
 array. Every row contains `id`, `type`, `from`, `subject`,
-`reply_to` and `owes_reply`. Message bodies are omitted. Digest
-warns about quarantined entries and reports admitted mail with exit 0.
-An inaccessible mailbox or required state is a fault. Plain
-`list` and `inbox` retain their existing output and schema.
+`reply_to` and `owes_reply`. Message bodies are omitted. Subjects and
+sender names are still private mailbox data. Digest can include the reader's
+own messages. It warns about quarantined entries and reports admitted mail
+with exit 0. An inaccessible mailbox or required state is a fault. Plain
+`list` and `inbox` retain their existing output and schema and need no state.
+
+A scheduler wakes on watch exit 10, runs the unread digest, handles its rows,
+acknowledges the handled IDs, and returns to watch. Exit 0 is idle; exit 2 and
+unexpected statuses are faults. The mailbox provides persistence. Watch and
+digest provide retrieval. Presenting output is not proof of model pickup.
+An acknowledgment is local state, and an ANSWER is a separate response.
+A crash before acknowledgment leaves the message eligible for retrieval.
