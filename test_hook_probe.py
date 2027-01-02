@@ -167,8 +167,11 @@ class HookProbe(unittest.TestCase):
 
     def _truncated(self, p: Project) -> None:
         # Cut short, and left inside an open call: a cut that happens to fall between two
-        # statements (line endings move the offset on Windows) would still compile.
-        p.cli.write_bytes(p.cli.read_bytes()[:50000] + b"\ndef _cut_here(a,")
+        # statements (line endings move the offset on Windows) would still compile. Cut just
+        # before a top-level def, so what remains is whole statements; a cut after a line that
+        # opens a block would raise IndentationError instead, and the check wants SyntaxError.
+        data = p.cli.read_bytes()
+        p.cli.write_bytes(data[:data.index(b"\ndef ", 50000)] + b"\ndef _cut_here(a,")
 
     def _api_mismatch(self, p: Project) -> None:
         p.edit_cli("def open_asks(", "def open_asks_renamed(")
